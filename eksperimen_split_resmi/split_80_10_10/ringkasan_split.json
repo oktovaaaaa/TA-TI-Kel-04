@@ -1,0 +1,52 @@
+{
+    "skema": "80_10_10",
+    "seed": 42,
+    "sumber_label": "metas/intra_test/train_label.txt & test_label.txt (resmi)",
+    "konvensi_label": "1 = live, 0 = spoof",
+    "total_citra_resmi": 561575,
+    "citra_dibuang_overlap": 0,
+    "subjek_overlap_dibuang_dari_train": [],
+    "citra_label_folder_berbeda_dari_resmi": 2022,
+    "tabel": [
+        {
+            "bagian": "train",
+            "jumlah_subjek": 7352,
+            "persen_subjek": 79.97,
+            "jumlah_citra": 449081,
+            "persen_citra": 79.97,
+            "jumlah_live": 145929,
+            "jumlah_spoof": 303152,
+            "rasio_live_persen": 32.5
+        },
+        {
+            "bagian": "val",
+            "jumlah_subjek": 913,
+            "persen_subjek": 9.93,
+            "jumlah_citra": 55929,
+            "persen_citra": 9.96,
+            "jumlah_live": 18318,
+            "jumlah_spoof": 37611,
+            "rasio_live_persen": 32.75
+        },
+        {
+            "bagian": "test",
+            "jumlah_subjek": 928,
+            "persen_subjek": 10.09,
+            "jumlah_citra": 56565,
+            "persen_citra": 10.07,
+            "jumlah_live": 18138,
+            "jumlah_spoof": 38427,
+            "rasio_live_persen": 32.07
+        },
+        {
+            "bagian": "total",
+            "jumlah_subjek": 9193,
+            "persen_subjek": 100.0,
+            "jumlah_citra": 561575,
+            "persen_citra": 100.0,
+            "jumlah_live": 182385,
+            "jumlah_spoof": 379190,
+            "rasio_live_persen": 32.48
+        }
+    ]
+}

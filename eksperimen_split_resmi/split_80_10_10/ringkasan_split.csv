@@ -1,0 +1,5 @@
+bagian,jumlah_subjek,persen_subjek,jumlah_citra,persen_citra,jumlah_live,jumlah_spoof,rasio_live_persen
+train,7352,79.97,449081,79.97,145929,303152,32.5
+val,913,9.93,55929,9.96,18318,37611,32.75
+test,928,10.09,56565,10.07,18138,38427,32.07
+total,9193,100.0,561575,100.0,182385,379190,32.48

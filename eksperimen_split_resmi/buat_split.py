@@ -78,21 +78,79 @@ def ringkas(df: pd.DataFrame, total_citra: int, total_subjek: int) -> list:
     return baris
 
 
+def bagi_resmi(train_resmi, test_resmi, seed):
+    """Test resmi dipertahankan; validation = subjek dari train resmi seukuran test."""
+    subjek_overlap = sorted(set(train_resmi["subject"]) & set(test_resmi["subject"]))
+    dibuang = train_resmi[train_resmi["subject"].isin(subjek_overlap)]
+    train_bersih = train_resmi[~train_resmi["subject"].isin(subjek_overlap)].copy()
+    print(f"[3] Subjek ada di train & test resmi : {subjek_overlap} -> {len(dibuang):,} citra train dibuang")
+
+    target_val = len(test_resmi)
+    jumlah_per_subjek = train_bersih.groupby("subject").size().sort_index()
+    urutan = np.random.default_rng(seed).permutation(jumlah_per_subjek.index.to_numpy())
+    subjek_val, terkumpul = [], 0
+    for sid in urutan:
+        if terkumpul >= target_val:
+            break
+        subjek_val.append(int(sid))
+        terkumpul += int(jumlah_per_subjek[sid])
+    train_bersih["split"] = np.where(train_bersih["subject"].isin(set(subjek_val)), "val", "train")
+    test_resmi = test_resmi.copy()
+    test_resmi["split"] = "test"
+    print(f"[4] Validation dipilih : {len(subjek_val):,} subjek, {terkumpul:,} citra (~ukuran test)")
+    return pd.concat([train_bersih, test_resmi], ignore_index=True), dibuang, subjek_overlap
+
+
+def bagi_80_10_10(semua, seed, rasio=(("train", 0.8), ("val", 0.1), ("test", 0.1))):
+    """
+    Seluruh citra (train + test resmi) digabung lalu dibagi PER SUBJEK 80:10:10.
+    Semua citra seorang subjek (live & spoof, dari folder mana pun) masuk ke SATU bagian,
+    sehingga 3 subjek yang dulu ada di train & test resmi otomatis disatukan (tidak ada yang dibuang).
+    Subjek dibagikan satu per satu (urutan acak, seed tetap) ke bagian yang paling jauh di bawah
+    targetnya, menyeimbangkan JUMLAH CITRA dan JUMLAH LIVE sekaligus.
+    """
+    per = semua.groupby("subject").agg(n=("label", "size"), live=("label", "sum")).sort_index()
+    N, L = per["n"].sum(), per["live"].sum()
+    nama = [k for k, _ in rasio]
+    target_n = {k: r * N for k, r in rasio}
+    target_l = {k: r * L for k, r in rasio}
+    isi_n = {k: 0 for k in nama}
+    isi_l = {k: 0 for k in nama}
+    bagian = {}
+    for sid in np.random.default_rng(seed).permutation(per.index.to_numpy()):
+        n, l = int(per.at[sid, "n"]), int(per.at[sid, "live"])
+        k = max(nama, key=lambda b: (target_n[b] - isi_n[b]) / target_n[b]
+                                    + (target_l[b] - isi_l[b]) / target_l[b])
+        bagian[int(sid)] = k
+        isi_n[k] += n
+        isi_l[k] += l
+    df = semua.copy()
+    df["split"] = df["subject"].map(bagian)
+    print(f"[3] Seluruh {N:,} citra dari {len(per):,} subjek digabung (train + test resmi)")
+    print("[4] Dibagi per subjek: " + ", ".join(f"{k} {isi_n[k]:,} ({100 * isi_n[k] / N:.2f}%)" for k in nama))
+    return df, semua.iloc[0:0], []
+
+
 def main():
     parser = argparse.ArgumentParser(description="Buat split resmi CelebA-Spoof per subjek")
     parser.add_argument("--data_dir", type=str, default="./CelebA_Spoof")
-    parser.add_argument("--out_dir", type=str, default=str(Path(__file__).parent / "split"))
+    parser.add_argument("--out_dir", type=str, default=None,
+                        help="Default: split_80_10_10/ atau split_lama_76_12_12/ sesuai --skema")
     parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--skema", choices=["80_10_10", "resmi"], default="80_10_10",
+                        help="80_10_10: semua citra digabung lalu dibagi per subjek 80:10:10 (saran dosen). "
+                             "resmi: test resmi dipertahankan, validation diambil dari train resmi.")
     parser.add_argument("--cek_file", action="store_true",
                         help="Cek bahwa setiap file gambar di split benar-benar ada di disk (lebih lama)")
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir)
-    out_dir = Path(args.out_dir)
+    nama_folder = {"80_10_10": "split_80_10_10", "resmi": "split_lama_76_12_12"}[args.skema]
+    out_dir = Path(args.out_dir) if args.out_dir else Path(__file__).parent / nama_folder
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("=" * 75)
-    print("MEMBUAT SPLIT RESMI CELEBA-SPOOF (PER SUBJEK)")
+    print(f"MEMBUAT SPLIT CELEBA-SPOOF PER SUBJEK  (skema: {args.skema})")
     print("=" * 75)
 
     train_resmi = baca_label_resmi(data_dir, "train_label.txt", "train")
@@ -107,33 +165,11 @@ def main():
     ).to_csv(out_dir / "label_folder_vs_resmi.csv", index=False)
     print(f"[2] Citra dengan label folder != label resmi : {len(beda):,} (memakai label resmi)")
 
-    # --- Subjek tumpang tindih train resmi & test resmi ---
-    subjek_overlap = sorted(set(train_resmi["subject"]) & set(test_resmi["subject"]))
-    dibuang = train_resmi[train_resmi["subject"].isin(subjek_overlap)]
+    if args.skema == "80_10_10":
+        df, dibuang, subjek_overlap = bagi_80_10_10(semua, args.seed)
+    else:
+        df, dibuang, subjek_overlap = bagi_resmi(train_resmi, test_resmi, args.seed)
     dibuang[["path", "subject", "label_name"]].to_csv(out_dir / "citra_dibuang_overlap.csv", index=False)
-    train_bersih = train_resmi[~train_resmi["subject"].isin(subjek_overlap)].copy()
-    print(f"[3] Subjek ada di train & test resmi : {subjek_overlap} "
-          f"-> {len(dibuang):,} citra train dibuang")
-
-    # --- Pilih subjek validation dari train resmi sampai jumlah citra ~ test ---
-    target_val = len(test_resmi)
-    jumlah_per_subjek = train_bersih.groupby("subject").size().sort_index()
-    rng = np.random.default_rng(args.seed)
-    urutan = rng.permutation(jumlah_per_subjek.index.to_numpy())
-
-    subjek_val, terkumpul = [], 0
-    for sid in urutan:
-        if terkumpul >= target_val:
-            break
-        subjek_val.append(int(sid))
-        terkumpul += int(jumlah_per_subjek[sid])
-    subjek_val = set(subjek_val)
-
-    train_bersih["split"] = np.where(train_bersih["subject"].isin(subjek_val), "val", "train")
-    test_resmi["split"] = "test"
-    df = pd.concat([train_bersih, test_resmi], ignore_index=True)
-    print(f"[4] Validation dipilih : {len(subjek_val):,} subjek, {terkumpul:,} citra "
-          f"(target ~{target_val:,} = ukuran test)")
 
     # --- Verifikasi: tidak ada subjek yang sama antar bagian ---
     s_tr = set(df.loc[df.split == "train", "subject"])
@@ -161,6 +197,7 @@ def main():
     pd.DataFrame(tabel).to_csv(out_dir / "ringkasan_split.csv", index=False)
     with open(out_dir / "ringkasan_split.json", "w", encoding="utf-8") as f:
         json.dump({
+            "skema": args.skema,
             "seed": args.seed,
             "sumber_label": "metas/intra_test/train_label.txt & test_label.txt (resmi)",
             "konvensi_label": "1 = live, 0 = spoof",

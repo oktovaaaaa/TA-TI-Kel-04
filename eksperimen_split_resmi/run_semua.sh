@@ -12,7 +12,7 @@ DATA_DIR=${DATA_DIR:-./CelebA_Spoof}
 WORKERS=${WORKERS:-2}
 
 # 1. Buat split (sekali saja; dilewati bila split.csv sudah ada)
-if [ ! -f eksperimen_split_resmi/split/split.csv ]; then
+if [ ! -f eksperimen_split_resmi/split_80_10_10/split.csv ]; then
     $PYTHON eksperimen_split_resmi/buat_split.py --data_dir "$DATA_DIR" --cek_file
 fi
 

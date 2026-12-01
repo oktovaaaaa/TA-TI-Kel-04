@@ -1,0 +1,16 @@
+Kode,Model,C4,d,head,d_h,token,s_adapter,jumlah_s_adapter
+H1,Hybrid ConvNeXt-Tiny + ViT-Tiny (S-Adapter di kedua cabang),768,192,3,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H2,Hybrid ConvNeXt-Tiny + ViT-Small (S-Adapter di kedua cabang),768,384,6,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H3,Hybrid ConvNeXt-Tiny + ViT-Base (S-Adapter di kedua cabang),768,768,12,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H4,Hybrid ConvNeXt-Small + ViT-Tiny (S-Adapter di kedua cabang),768,192,3,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H5,Hybrid ConvNeXt-Small + ViT-Small (S-Adapter di kedua cabang),768,384,6,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H6,Hybrid ConvNeXt-Small + ViT-Base (S-Adapter di kedua cabang),768,768,12,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H7,Hybrid ConvNeXt-Base + ViT-Tiny (S-Adapter di kedua cabang),1024,192,3,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H8,Hybrid ConvNeXt-Base + ViT-Small (S-Adapter di kedua cabang),1024,384,6,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+H9,Hybrid ConvNeXt-Base + ViT-Base (S-Adapter di kedua cabang),1024,768,12,64,Tc 49 + Tv 196 = Tr 245,"24 (ViT, grid 14×14) + 1 (ConvNeXt, grid 7×7)",25
+C1,Baseline ConvNeXt-Tiny + S-Adapter (satu cabang),768,-,-,-,49 (grid 7×7),1 (grid 7×7),1
+C2,Baseline ConvNeXt-Small + S-Adapter (satu cabang),768,-,-,-,49 (grid 7×7),1 (grid 7×7),1
+C3,Baseline ConvNeXt-Base + S-Adapter (satu cabang),1024,-,-,-,49 (grid 7×7),1 (grid 7×7),1
+V4,Baseline ViT-Tiny + S-Adapter (satu cabang),-,192,3,64,196 (grid 14×14) + CLS,24 (grid 14×14),24
+V5,Baseline ViT-Small + S-Adapter (satu cabang),-,384,6,64,196 (grid 14×14) + CLS,24 (grid 14×14),24
+V6,Baseline ViT-Base + S-Adapter (satu cabang),-,768,12,64,196 (grid 14×14) + CLS,24 (grid 14×14),24

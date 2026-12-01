@@ -8,6 +8,7 @@
 # Jalankan dari ROOT repo (sebaiknya di dalam tmux):
 #   bash eksperimen_split_resmi/run_15_model.sh            # semua 15 model berurutan
 #   bash eksperimen_split_resmi/run_15_model.sh h7 h8 v4   # hanya model tertentu
+#   SPLIT=lama_76_12_12 bash eksperimen_split_resmi/run_15_model.sh   # pakai split lama
 #
 # - Model yang sudah punya final_summary.json DILEWATI (termasuk yang dulu dijalankan
 #   dengan nama lama, misalnya c_tiny_v_tiny_freeze atau hybrid_freeze).
@@ -20,10 +21,12 @@ cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python}
 DATA_DIR=${DATA_DIR:-./CelebA_Spoof}
 WORKERS=${WORKERS:-2}          # server RAM 8 GB -> 2 worker
-HASIL=eksperimen_split_resmi/hasil
+SPLIT=${SPLIT:-80_10_10}       # 80_10_10 (default) atau lama_76_12_12
+HASIL=eksperimen_split_resmi/hasil/split_$SPLIT
 
-if [ ! -f eksperimen_split_resmi/split/split.csv ]; then
-    $PYTHON eksperimen_split_resmi/buat_split.py --data_dir "$DATA_DIR" --cek_file || exit 1
+if [ ! -f "eksperimen_split_resmi/split_$SPLIT/split.csv" ]; then
+    SKEMA=$([ "$SPLIT" = "80_10_10" ] && echo 80_10_10 || echo resmi)
+    $PYTHON eksperimen_split_resmi/buat_split.py --data_dir "$DATA_DIR" --skema "$SKEMA" --cek_file || exit 1
 fi
 
 # Nama lama yang mungkin sudah dipakai di server untuk model yang sama
@@ -44,7 +47,7 @@ fi
 
 SELESAI=(); DILEWATI=(); GAGAL=()
 echo "================================================================"
-echo "TRAINING 15 MODEL (FREEZE) | workers=$WORKERS | mulai $(date)"
+echo "TRAINING 15 MODEL (FREEZE) | split=$SPLIT | workers=$WORKERS | mulai $(date)"
 echo "Antrean: ${DAFTAR[*]}"
 echo "================================================================"
 
@@ -69,7 +72,7 @@ for kode in "${DAFTAR[@]}"; do
     echo "================================================================"
     echo ">>> [$kode] mulai $(date)  (folder hasil: $HASIL/${nama_dipakai}_freeze)"
     echo "================================================================"
-    if $PYTHON eksperimen_split_resmi/train.py --model "$nama_dipakai" --mode freeze \
+    if $PYTHON eksperimen_split_resmi/train.py --model "$nama_dipakai" --mode freeze --split "$SPLIT" \
             --data_dir "$DATA_DIR" --workers "$WORKERS" --resume; then
         SELESAI+=("$kode")
     else

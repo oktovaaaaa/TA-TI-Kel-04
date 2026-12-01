@@ -5,7 +5,7 @@
 # ==============================================================================
 # Catatan:
 #   H5 (ConvNeXt-Small + ViT-Small) sudah pernah dijalankan sebagai `hybrid_freeze`.
-#   Jika folder `eksperimen_split_resmi/hasil/hybrid_freeze/final_summary.json`
+#   Jika folder `eksperimen_split_resmi/hasil/split_80_10_10/hybrid_freeze/final_summary.json`
 #   sudah ada, script default ini hanya melatih H4 dan H6 agar tidak kerja 2x.
 #
 # Cara menjalankan:
@@ -25,7 +25,7 @@ DATA_DIR=${DATA_DIR:-./CelebA_Spoof}
 WORKERS=${WORKERS:-2}
 
 # Pastikan split.csv sudah ada
-if [ ! -f eksperimen_split_resmi/split/split.csv ]; then
+if [ ! -f eksperimen_split_resmi/split_80_10_10/split.csv ]; then
     echo "Membuat split.csv resmi terlebih dahulu..."
     $PYTHON eksperimen_split_resmi/buat_split.py --data_dir "$DATA_DIR" --cek_file
 fi
@@ -36,7 +36,7 @@ if [ $# -ge 1 ]; then
     DAFTAR=("$MODEL $MODE")
 else
     DAFTAR=("c_small_v_tiny freeze")
-    if [ ! -f eksperimen_split_resmi/hasil/hybrid_freeze/final_summary.json ] && [ ! -f eksperimen_split_resmi/hasil/c_small_v_small_freeze/final_summary.json ]; then
+    if [ ! -f eksperimen_split_resmi/hasil/split_80_10_10/hybrid_freeze/final_summary.json ] && [ ! -f eksperimen_split_resmi/hasil/split_80_10_10/c_small_v_small_freeze/final_summary.json ]; then
         DAFTAR+=("c_small_v_small freeze")
     else
         echo "[INFO] H5 (hybrid_freeze / c_small_v_small_freeze) sudah selesai, melewati c_small_v_small."

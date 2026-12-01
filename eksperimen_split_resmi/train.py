@@ -193,8 +193,10 @@ def main():
     p.add_argument("--mode", choices=["freeze", "fullft"], default="freeze",
                    help="Default freeze (mode penelitian 15 model)")
     p.add_argument("--data_dir", default="./CelebA_Spoof")
-    p.add_argument("--split_csv", default=str(HERE / "split" / "split.csv"))
-    p.add_argument("--out_dir", default=None, help="Default: eksperimen_split_resmi/hasil/<model>_<mode>")
+    p.add_argument("--split", choices=["80_10_10", "lama_76_12_12"], default="80_10_10",
+                   help="Pembagian data: 80_10_10 (default, saran dosen) atau lama_76_12_12 (test resmi)")
+    p.add_argument("--split_csv", default=None, help="Default: split_<split>/split.csv")
+    p.add_argument("--out_dir", default=None, help="Default: hasil/split_<split>/<model>_<mode>")
     p.add_argument("--epochs", type=int, default=25)
     p.add_argument("--batch_size", type=int, default=64)
     p.add_argument("--lr_backbone", type=float, default=1e-5, help="Hanya dipakai saat --mode fullft")
@@ -211,7 +213,9 @@ def main():
     args = p.parse_args()
 
     nama_run = f"{args.model}_{args.mode}"
-    out_dir = Path(args.out_dir) if args.out_dir else HERE / "hasil" / nama_run
+    if args.split_csv is None:
+        args.split_csv = str(HERE / f"split_{args.split}" / "split.csv")
+    out_dir = Path(args.out_dir) if args.out_dir else HERE / "hasil" / f"split_{args.split}" / nama_run
     out_dir.mkdir(parents=True, exist_ok=True)
     sys.stdout = Tee(out_dir / "log_training.txt")
 
@@ -224,6 +228,7 @@ def main():
 
     print("\n" + "=" * 80)
     print(f"EKSPERIMEN : {nama_run}  |  {KONFIG_MODEL[args.model]}  |  mode={args.mode}")
+    print(f"Split data : {args.split}  ({args.split_csv})")
     print(f"Mulai      : {datetime.now():%Y-%m-%d %H:%M:%S}")
     print("=" * 80)
 
@@ -282,6 +287,7 @@ def main():
         "eksperimen": nama_run,
         "deskripsi_model": KONFIG_MODEL[args.model],
         "mode": args.mode,
+        "split_data": args.split,
         "args": vars(args),
         "parameter": stat,
         "parameter_per_grup_lr": jumlah_grup,

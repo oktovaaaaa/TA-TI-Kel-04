@@ -1,0 +1,16 @@
+Kode,Model,Kelompok,Total Parameter,Parameter Dilatih,Parameter Dibekukan,% Dilatih,GFLOPs (1 citra 224×224)
+H1,Hybrid ConvNeXt-Tiny + ViT-Tiny (S-Adapter di kedua cabang),Hybrid,34391738,16517786,17873952,48.03,11.46
+H2,Hybrid ConvNeXt-Tiny + ViT-Small (S-Adapter di kedua cabang),Hybrid,53025914,19010714,34015200,35.85,18.76
+H3,Hybrid ConvNeXt-Tiny + ViT-Base (S-Adapter di kedua cabang),Hybrid,126568442,28420250,98148192,22.45,47.65
+H4,Hybrid ConvNeXt-Small + ViT-Tiny (S-Adapter di kedua cabang),Hybrid,56026298,16517786,39508512,29.48,19.92
+H5,Hybrid ConvNeXt-Small + ViT-Small (S-Adapter di kedua cabang),Hybrid,74660474,19010714,55649760,25.46,27.22
+H6,Hybrid ConvNeXt-Small + ViT-Base (S-Adapter di kedua cabang),Hybrid,148203002,28420250,119782752,19.18,56.11
+H7,Hybrid ConvNeXt-Base + ViT-Tiny (S-Adapter di kedua cabang),Hybrid,94191578,28543898,65647680,30.3,33.26
+H8,Hybrid ConvNeXt-Base + ViT-Small (S-Adapter di kedua cabang),Hybrid,112874906,31085978,81788928,27.54,40.57
+H9,Hybrid ConvNeXt-Base + ViT-Base (S-Adapter di kedua cabang),Hybrid,186515738,40593818,145921920,21.76,69.47
+C1,Baseline ConvNeXt-Tiny + S-Adapter (satu cabang),Baseline ConvNeXt,28031162,15681626,12349536,55.94,8.91
+C2,Baseline ConvNeXt-Small + S-Adapter (satu cabang),Baseline ConvNeXt,49665722,15681626,33984096,31.57,17.37
+C3,Baseline ConvNeXt-Base + S-Adapter (satu cabang),Baseline ConvNeXt,87847386,27724122,60123264,31.56,30.71
+V4,Baseline ViT-Tiny + S-Adapter (satu cabang),Baseline ViT,5667074,142658,5524416,2.52,2.18
+V5,Baseline ViT-Small + S-Adapter (satu cabang),Baseline ViT,21935810,270146,21665664,1.23,8.55
+V6,Baseline ViT-Base + S-Adapter (satu cabang),Baseline ViT,86323778,525122,85798656,0.61,33.82
