@@ -94,9 +94,11 @@ for model in "${DAFTAR_MODEL[@]}"; do
                 --resume 2>&1 | tee -a "$LOG_FILE"; then
                 SELESAI+=("$TAG")
                 echo "[$IDX/$TOTAL_RUN] >>> SELESAI: $TAG | $(date)"
+                $PYTHON eksperimen_split_resmi/kirim_wa.py --out_dir "$OUT_DIR" --tag "$TAG" || true
             else
                 GAGAL+=("$TAG")
                 echo "[$IDX/$TOTAL_RUN] >>> [GAGAL] $TAG | lanjut ke kombinasi berikutnya..."
+                $PYTHON eksperimen_split_resmi/kirim_wa.py --tag "$TAG" --message "[TA-TI-Kel4] GAGAL pada $TAG. Cek log: $LOG_FILE" || true
             fi
         done
     done
