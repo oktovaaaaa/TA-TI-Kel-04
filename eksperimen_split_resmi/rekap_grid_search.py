@@ -19,6 +19,9 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 
 
+# [PROTOKOL STANDAR PAPER IEEE / ECCV - Validation Threshold (VT)]:
+# Nilai threshold EER dicari dari Validation set (va['eer_threshold']), lalu dikunci dan dipakai
+# untuk menghitung Akurasi, APCER, BPCER, dan HTER pada Testing set (predictions_test.csv).
 def hitung_val_thr_metrics(pred_csv: Path, val_thr: float) -> dict:
     df = pd.read_csv(pred_csv)
     y = df["y_true"].values.astype(int)

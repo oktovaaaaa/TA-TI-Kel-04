@@ -23,6 +23,8 @@ from timm import create_model
 from models.s_adapter import StatisticalAdapter
 
 
+# [TEMPLATE BASELINE CONVNEXT C1..C3]: 1 class ini dipakai oleh C1 (Tiny), C2 (Small), & C3 (Base)
+# dari folder models/ablasi/c1..c3*.py. Hanya 1 cabang ConvNeXt (tanpa ViT & tanpa Cross-Attention).
 class ConvNeXtSAdapter(nn.Module):
     VARIANT_MAP = {
         "tiny": "convnext_tiny", "small": "convnext_small", "base": "convnext_base",
@@ -45,12 +47,14 @@ class ConvNeXtSAdapter(nn.Module):
         self.model_name = self.VARIANT_MAP[self.variant]
         self.freeze_backbone = freeze_backbone
 
+        # [ASAL ANGKA C4]: timm otomatis menentukan num_features = 768 (Tiny/Small) atau 1024 (Base)
         base = create_model(self.model_name, pretrained=pretrained, num_classes=0)
         self.stem = base.stem
         self.stages = base.stages
         self.final_norm = base.head.norm             # LayerNorm akhir ConvNeXt (norm_pre di timm = Identity)
         self.num_features = base.num_features        # 768 atau 1024
 
+        # [FREEZE]: stage 1-3 dibekukan; stage 4 + S-Adapter 7x7 + Classifier Dropout(0.3) dilatih
         if freeze_backbone:
             for p in base.parameters():
                 p.requires_grad = False

@@ -44,6 +44,8 @@ from models.s_adapter import StatisticalAdapter, ViTInputRenorm, vit_forward_den
 # ─────────────────────────────────────────────
 # 1. CABANG CONVNEXT (FITUR LOKAL) -> Tc (B, 49, d)
 # ─────────────────────────────────────────────
+# [CABANG 1 - CONVNEXT]: Ekstraksi fitur lokal (tekstur kulit/layar/kertas).
+# Stage 1-3 & LayerNorm akhir dibekukan; Stage 4 + S-Adapter 7x7 + token_proj dilatih.
 class ConvNeXtTokenBranch(nn.Module):
     def __init__(
         self,
@@ -54,6 +56,7 @@ class ConvNeXtTokenBranch(nn.Module):
         freeze_backbone: bool = True,
     ):
         super().__init__()
+        # [ASAL ANGKA C4 CONVNEXT]: library `timm` otomatis menentukan num_features = 768 (Tiny/Small) atau 1024 (Base)
         base = create_model(model_name, pretrained=pretrained, num_classes=0)
         self.stem = base.stem
         self.stages = base.stages
@@ -83,6 +86,8 @@ class ConvNeXtTokenBranch(nn.Module):
 # ─────────────────────────────────────────────
 # 2. CABANG ViT (FITUR GLOBAL) -> Tv (B, 196, d)
 # ─────────────────────────────────────────────
+# [CABANG 2 - ViT]: Ekstraksi fitur global (struktur wajah utuh, 196 token patch).
+# Seluruh backbone ViT dibekukan; hanya 24 S-Adapter (2 per blok Transformer) yang dilatih.
 class ViTWithSAdapter(nn.Module):
     def __init__(
         self,
@@ -93,6 +98,7 @@ class ViTWithSAdapter(nn.Module):
     ):
         super().__init__()
         self.input_renorm = ViTInputRenorm()
+        # [ASAL ANGKA d ViT]: library `timm` otomatis menentukan embed_dim = 192 (Tiny) / 384 (Small) / 768 (Base)
         self.vit = create_model(vit_model_name, pretrained=pretrained, num_classes=0)
         self.embed_dim = self.vit.embed_dim       # 192 / 384 / 768
         n = len(self.vit.blocks)                  # 12
@@ -229,6 +235,11 @@ class TokenAntiSpoofingClassifier(nn.Module):
 # ─────────────────────────────────────────────
 # 5. MODEL HYBRID LENGKAP
 # ─────────────────────────────────────────────
+# [TEMPLATE INDUK H1..H9]: 1 class ini dipakai oleh seluruh 9 kombinasi Hybrid.
+# Ukuran tiap varian diatur dari folder models/ablasi/h1..h9*.py lewat 3 parameter di bawah:
+#   - vit_name      : 'vit_tiny_patch16_224' (d=192) / 'vit_small_patch16_224' (d=384) / 'vit_base_patch16_224' (d=768)
+#   - convnext_name : 'convnext_tiny' / 'convnext_small' / 'convnext_base'
+#   - num_heads     : 3 (ViT-Tiny) / 6 (ViT-Small) / 12 (ViT-Base)
 class HybridTokenSAdapterConvNeXt(nn.Module):
     """
     Model Hybrid Lengkap S-Adapter (ViT) + ConvNeXt berbasis Token Fusion
@@ -262,7 +273,8 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
             pretrained=pretrained,
             freeze_backbone=freeze_backbone,
         )
-        self.embed_dim = self.vit_branch.embed_dim  # 192 untuk vit_tiny, 768 untuk vit_base
+        # [PENYELARASAN DIMENSI OTOMATIS]: mengambil d (192/384/768) dari ViT agar ConvNeXt, Cross-Attention, & Classifier sama dimensi
+        self.embed_dim = self.vit_branch.embed_dim  # 192 untuk vit_tiny, 384 untuk vit_small, 768 untuk vit_base
 
         # Pastikan num_heads membagi habis embed_dim
         if self.embed_dim % num_heads != 0:
@@ -280,14 +292,14 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
             freeze_backbone=freeze_backbone,
         )
 
-        # Cross-Attention Bidireksional (Local <-> Global)
+        # [FUSI 1] Cross-Attention Bidireksional (Local <-> Global) dengan Dropout 0.1 (standar Transformer)
         self.cross_attention = BidirectionalTokenCrossAttention(
             embed_dim=self.embed_dim,
             num_heads=num_heads,
             dropout=dropout,
         )
 
-        # Feature Refinement Block (Transformer Block / MLP)
+        # [FUSI 2] Menggabungkan 49 token lokal + 196 token global = 245 token, lalu dimurnikan (Dropout 0.1)
         self.refinement_block = TokenRefinementBlock(
             embed_dim=self.embed_dim,
             num_heads=num_heads,
@@ -295,7 +307,7 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
             dropout=dropout,
         )
 
-        # MLP Classifier Head
+        # [FUSI 3] Classifier Head: Global Average Pooling -> Linear(d->256) -> ReLU -> Dropout(0.3) -> Linear(256->2)
         self.classifier = TokenAntiSpoofingClassifier(
             embed_dim=self.embed_dim,
             num_classes=num_classes,
@@ -380,6 +392,7 @@ class HybridSAdapterConvNeXt(HybridTokenSAdapterConvNeXt):
 # ─────────────────────────────────────────────
 # 9. LOSS & OPTIMIZER UTILITIES
 # ─────────────────────────────────────────────
+# [FUNGSI LOSS]: Focal Loss (gamma=2.0, alpha=0.25) untuk menangani ketidakseimbangan live vs spoof.
 class FocalLoss(nn.Module):
     """Focal Loss untuk mengatasi ketidakseimbangan kelas live vs spoof."""
     def __init__(self, gamma: float = 2.0, alpha: float = 0.25):

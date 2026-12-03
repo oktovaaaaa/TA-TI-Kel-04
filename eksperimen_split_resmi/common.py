@@ -51,6 +51,8 @@ eval_transform = transforms.Compose([
 # ============================================================
 # DATASET
 # ============================================================
+# [1] DATASET LOADER: membaca path & label dari split.csv, memotong area wajah
+# menggunakan koordinat bounding box resmi (*_BB.txt), lalu menerapkan augmentasi/resize 224x224.
 class SplitDataset(Dataset):
     """
     Membaca citra berdasarkan baris di split.csv (lazy loading: citra dibuka
@@ -106,6 +108,9 @@ def make_weighted_sampler(df: pd.DataFrame, seed: int):
 # ============================================================
 # METRIK LENGKAP
 # ============================================================
+# [2] PERHITUNGAN METRIK EVALUASI (Standar ISO/IEC 30107-3 & Paper CelebA-Spoof ECCV 2020):
+# Menghitung Accuracy, APCER (spoof lolos), BPCER (live ditolak), HTER/ACER ((APCER+BPCER)/2),
+# serta AUC-ROC dan EER (Equal Error Rate) dari probabilitas asli tiap citra.
 def hitung_metrik(y_true, y_score, threshold: float = 0.5) -> dict:
     """
     Seluruh metrik dihitung dari prediksi asli (bukan rekonstruksi).
@@ -158,6 +163,11 @@ def hitung_metrik(y_true, y_score, threshold: float = 0.5) -> dict:
 # ============================================================
 # MODEL & OPTIMIZER
 # ============================================================
+# MODEL & OPTIMIZER
+# [PENGHUBUNG KE FOLDER ABLASI]: Semua nama model (--model h1..h9, c1..c3, v4..v6)
+# diambil dari models/ablasi/__init__.py -> memanggil file model masing-masing di models/ablasi/
+# -> lalu file ablasi merakit template induk (hybrid_convnext_vit_s_adapter.py / convnext_s_adapter.py / vit_s_adapter.py).
+# ============================================================
 from models.ablasi import DAFTAR_MODEL, ALIAS, kode_resmi, buat_model as _buat_model_ablasi  # noqa: E402
 
 # Semua nama yang boleh dipakai di --model: kode resmi (h1..h9, c1..c3, v4..v6) + nama lama (alias)
@@ -206,6 +216,9 @@ def kelompok_parameter(model: nn.Module) -> dict:
     return grup
 
 
+# [3] OPTIMIZER AdamW (Differential Learning Rate):
+# - adapter (S-Adapter + ConvNeXt stage 4) : lr_adapter (divariasikan di Grid Search: 1e-4, 5e-5, 1e-5)
+# - head (Cross-Attention, Refinement, Classifier) : lr_head = 1e-3 (tetap)
 def buat_optimizer(model, lr_backbone, lr_adapter, lr_head):
     grup = kelompok_parameter(model)
     param_groups = []

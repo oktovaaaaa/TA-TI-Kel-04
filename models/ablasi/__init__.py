@@ -66,6 +66,9 @@ def kode_resmi(nama: str) -> str:
     return ALIAS.get(nama, nama)
 
 
+# [DISPATCHER ABLASI]: Fungsi ini yang dipanggil oleh eksperimen_split_resmi/common.py -> train.py.
+# Contoh: buat_model("h2") mencari kode "h2" di DAFTAR_MODEL -> memanggil h2_convnext_tiny_vit_small.build()
+# -> yang lalu mengisi parameter ke HybridTokenSAdapterConvNeXt di models/hybrid_convnext_vit_s_adapter.py.
 def buat_model(nama: str, pretrained: bool = True):
     kode = kode_resmi(nama)
     if kode not in DAFTAR_MODEL:

@@ -94,6 +94,8 @@ def fmt_waktu(detik):
     return f"{detik // 3600:02d}:{(detik % 3600) // 60:02d}:{detik % 60:02d}"
 
 
+# [1] EARLY STOPPING (berdasarkan VALIDATION saja, tidak menyentuh data Test):
+# Memilih epoch terbaik & menghentikan training jika skor tidak membaik selama `patience` (5) epoch.
 class EarlyStopping:
     """Skor komposit = AUC + Accuracy - HTER - Loss (SAMA dengan 15 model lama)."""
 
@@ -129,6 +131,9 @@ class EarlyStopping:
         self.__dict__.update(d)
 
 
+# [2] LOOP 1 EPOCH (Train / Validation / Test):
+# Menjalankan forward pass presisi bfloat16, menghitung FocalLoss, dan melakukan backward() + gradient clipping
+# hanya saat mode train (optimizer aktif). Di akhir epoch, memanggil hitung_metrik() dari common.py.
 def jalankan_epoch(model, loader, criterion, device, amp_dtype, optimizer=None, desc=""):
     """Satu putaran train (jika optimizer diberikan) atau evaluasi. Mengembalikan metrik + prediksi."""
     latih = optimizer is not None
@@ -243,7 +248,7 @@ def main():
                   for s, d in bagian.items()}
         print(f"[UJI CEPAT] dibatasi {args.max_per_split} citra per bagian")
 
-    # Verifikasi ulang: tidak ada subjek yang sama antar bagian
+    # [3] VERIFIKASI ULANG ANTI DATA LEAKAGE: memastikan 0 subjek tumpang tindih sebelum training dimulai.
     subj = {s: set(d.subject) for s, d in bagian.items()}
     assert not (subj["train"] & subj["val"]) and not (subj["train"] & subj["test"]) \
         and not (subj["val"] & subj["test"]), "Ada subjek yang sama antar bagian!"
@@ -386,7 +391,8 @@ def main():
 
     total_training = total_waktu_sebelumnya + (time.time() - t_mulai)
 
-    # ---------------- EVALUASI AKHIR (CHECKPOINT TERBAIK) ----------------
+    # [4] EVALUASI AKHIR RESMI: memuat ulang bobot terbaik (best_checkpoint.pth) pilihan Validation,
+    # lalu menghitung metrik resmi pada Val & Test serta menyimpan predictions_*.csv, grafik PNG, dan final_summary.json.
     print("\n" + "=" * 80)
     print(f"EVALUASI AKHIR memakai checkpoint terbaik (epoch {es.best_epoch})")
     print("=" * 80)

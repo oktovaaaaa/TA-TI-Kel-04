@@ -35,6 +35,8 @@ import pandas as pd
 SEED = 42
 
 
+# [1] BACA LABEL RESMI: membaca file anotasi resmi CelebA-Spoof (bukan nama folder)
+# dan membalik konvensi label menjadi 1 = live (asli), 0 = spoof (serangan).
 def baca_label_resmi(data_dir: Path, nama_file: str, split_resmi: str) -> pd.DataFrame:
     path = data_dir / "metas" / "intra_test" / nama_file
     if not path.exists():
@@ -101,6 +103,9 @@ def bagi_resmi(train_resmi, test_resmi, seed):
     return pd.concat([train_bersih, test_resmi], ignore_index=True), dibuang, subjek_overlap
 
 
+# [2] PEMBAGIAN 80:10:10 BERBASIS SUBJEK: menggabungkan seluruh citra (561.575 citra / 9.193 subjek),
+# lalu membagi per ID subjek (seed=42) sehingga semua foto milik 1 orang hanya masuk ke 1 bagian
+# (train 80%, val 10%, atau test 10%) sambil menyeimbangkan rasio citra dan kelas live/spoof.
 def bagi_80_10_10(semua, seed, rasio=(("train", 0.8), ("val", 0.1), ("test", 0.1))):
     """
     Seluruh citra (train + test resmi) digabung lalu dibagi PER SUBJEK 80:10:10.
@@ -171,7 +176,8 @@ def main():
         df, dibuang, subjek_overlap = bagi_resmi(train_resmi, test_resmi, args.seed)
     dibuang[["path", "subject", "label_name"]].to_csv(out_dir / "citra_dibuang_overlap.csv", index=False)
 
-    # --- Verifikasi: tidak ada subjek yang sama antar bagian ---
+    # [3] VERIFIKASI ANTI DATA LEAKAGE: memastikan irisan subjek antar train, val, dan test = 0 (kosong).
+    # Artinya subjek di testing benar-benar wajah baru (unseen subjects) yang belum pernah dilihat saat training.
     s_tr = set(df.loc[df.split == "train", "subject"])
     s_va = set(df.loc[df.split == "val", "subject"])
     s_te = set(df.loc[df.split == "test", "subject"])

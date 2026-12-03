@@ -23,6 +23,8 @@ from timm import create_model
 from models.s_adapter import StatisticalAdapter, ViTInputRenorm, vit_forward_dengan_s_adapter
 
 
+# [TEMPLATE BASELINE ViT V4..V6]: 1 class ini dipakai oleh V4 (Tiny), V5 (Small), & V6 (Base)
+# dari folder models/ablasi/v4..v6*.py. Hanya 1 cabang ViT (tanpa ConvNeXt & tanpa Cross-Attention).
 class ViTSAdapter(nn.Module):
     VARIANT_MAP = {
         "tiny": "vit_tiny_patch16_224", "small": "vit_small_patch16_224", "base": "vit_base_patch16_224",
@@ -47,6 +49,7 @@ class ViTSAdapter(nn.Module):
         self.model_name = self.VARIANT_MAP[self.variant]
         self.freeze_backbone = freeze_backbone
 
+        # [ASAL ANGKA d ViT]: timm otomatis menentukan embed_dim = 192 (Tiny) / 384 (Small) / 768 (Base)
         self.input_renorm = ViTInputRenorm()
         self.vit = create_model(self.model_name, pretrained=pretrained, num_classes=0)
         self.embed_dim = self.vit.embed_dim
@@ -54,6 +57,7 @@ class ViTSAdapter(nn.Module):
         self.adapters_msa = nn.ModuleList([StatisticalAdapter(self.embed_dim, adapter_bottleneck) for _ in range(n)])
         self.adapters_mlp = nn.ModuleList([StatisticalAdapter(self.embed_dim, adapter_bottleneck) for _ in range(n)])
 
+        # [FREEZE]: seluruh backbone ViT dibekukan; 24 S-Adapter + Classifier Dropout(0.3) dilatih
         if freeze_backbone:
             for p in self.vit.parameters():
                 p.requires_grad = False
