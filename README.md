@@ -1,144 +1,117 @@
-# Hybrid S-Adapter + ConvNeXt for Face Anti-Spoofing
-## Dokumentasi Lengkap Proyek, Penjelasan Arsitektur, Matematika Konversi Token, dan Komparasi Baseline
+# Hybrid ConvNeXt + Vision Transformer (S-Adapter) untuk Face Anti-Spoofing
 
-Proyek ini adalah implementasi sistem **Face Anti-Spoofing** (deteksi keaslian wajah vs serangan foto cetak/layar HP) menggunakan penggabungan dua arsitektur *deep learning* modern: **Vision Transformer (ViT-B/16) dengan S-Adapter** dan **ConvNeXt-Tiny**.
+Proyek Tugas Akhir (**TA-TI-Kel 4**) yang mengimplementasikan sistem **Face Anti-Spoofing (FAS)** berbasis *deep learning* untuk membedakan citra wajah asli (*Live / Bonafide*) dari serangan pemalsuan (*Spoof / Presentation Attack*, seperti foto cetak atau *replay* layar).
 
----
-
-## 📑 Daftar Isi
-1. [Konsep Utama & Latar Belakang](#1-konsep-utama--latar-belakang)
-2. [Bagaimana Cara Token 1D dan Feature Map 2D Digabungkan?](#2-bagaimana-cara-token-1d-dan-feature-map-2d-digabungkan)
-3. [Di Mana Lokasi Penggabungan Terjadi? (Late Fusion vs Per-Stage)](#3-di-mana-lokasi-penggabungan-terjadi)
-4. [Struktur File & Kode Program](#4-struktur-file--kode-program)
-5. [Hasil Eksperimen & Perbandingan Model (Hybrid vs Baseline)](#5-hasil-eksperimen--perbandingan-model)
-6. [Panduan Menjalankan Program & Testing Webcam](#6-panduan-menjalankan-program--testing-webcam)
-7. [Pertanyaan Panduan untuk AI Lain / Dosen Penguji](#7-pertanyaan-panduan-untuk-ai-lain--dosen-penguji)
+Pendekatan utama menggabungkan **ConvNeXt** (ekstraksi tekstur spasial lokal) dan **Vision Transformer / ViT** (pemahaman konteks spasial global) menggunakan **S-Adapter** (*Sequential Adapter*) untuk *Parameter-Efficient Fine-Tuning (PEFT)* pada skenario *backbone freeze*.
 
 ---
 
-## 1. Konsep Utama & Latar Belakang
+## 1. Gambaran Umum & Arsitektur (15 Model)
 
-Sistem *Face Anti-Spoofing* membutuhkan 2 jenis penglihatan sekaligus:
-1. **Konteks Spasial Global:** Memahami bentuk keseluruhan kepala, pencahayaan ruangan, dan latar belakang (Ditangani oleh **Vision Transformer ViT-B/16 + S-Adapter**).
-2. **Tekstur Spasial Lokal:** Memahami pori-pori kulit, batas piksel layar HP, atau serat kertas foto (Ditangani oleh **ConvNeXt-Tiny**).
+Penelitian ini membandingkan **15 arsitektur** yang terdiri dari **9 model Hybrid** dan **6 model Baseline**:
 
-### Mengapa Digunakan S-Adapter?
-`S-Adapter` (Sequential Adapter) adalah modul bottleneck kecil ($d=64$) yang disisipkan di setiap Transformer Block ViT. Tujuannya adalah **Parameter-Efficient Fine-Tuning (PEFT)**:
-* Bobot utama ViT dibekukan (*frozen*), hanya parameter S-Adapter yang dilatih.
-* Mencegah *overfitting* saat dilatih pada jumlah data terbatas.
+### A. 9 Model Hybrid (`H1` – `H9`)
+Menggabungkan cabang **ConvNeXt** dan **ViT** dengan **S-Adapter** di kedua cabang, *Token-to-Feature-Map Bridge* (konversi token 1D ViT ke grid 2D), dan *Cross-Attention Fusion* pada tahap akhir (*Late Fusion*):
 
----
+| Kode | Cabang ConvNeXt | Cabang ViT |
+| :--- | :--- | :--- |
+| **H1** | ConvNeXt-Tiny | ViT-Tiny |
+| **H2** | ConvNeXt-Tiny | ViT-Small |
+| **H3** | ConvNeXt-Tiny | ViT-Base |
+| **H4** | ConvNeXt-Small | ViT-Tiny |
+| **H5** | ConvNeXt-Small | ViT-Small |
+| **H6** | ConvNeXt-Small | ViT-Base |
+| **H7** | ConvNeXt-Base | ViT-Tiny |
+| **H8** | ConvNeXt-Base | ViT-Small |
+| **H9** | ConvNeXt-Base | ViT-Base |
 
-## 2. Bagaimana Cara Token 1D dan Feature Map 2D Digabungkan?
+### B. 6 Model Baseline (`C1` – `C3` dan `V4` – `V6`)
+- **ConvNeXt + S-Adapter**: `C1` (ConvNeXt-Tiny), `C2` (ConvNeXt-Small), `C3` (ConvNeXt-Base)
+- **ViT + S-Adapter**: `V4` (ViT-Tiny), `V5` (ViT-Small), `V6` (ViT-Base)
 
-### Masalah Utama (*Mismatch Output*):
-* **ViT Output:** Berbentuk **Token 1D** `(Batch, 197, 768)` $\rightarrow$ 1 CLS Token + 196 Patch Tokens.
-* **ConvNeXt Output:** Berbentuk **Feature Map 2D** `(Batch, 768, 7, 7)` $\rightarrow$ Peta Grid $7 \times 7$.
-
-### 5 Langkah Matematika & Logika Konversi (`TokenToFeatureMapBridge`):
-
-1. **Asal Token ViT:**
-   Gambar $224 \times 224$ dipotong menjadi $14 \times 14 = 196$ kotak (patch $16 \times 16$). Jadi 196 token tersebut sebenarnya berasal dari koordinat posisi grid $14 \times 14$.
-
-2. **Separasi CLS Token & Spatial Tokens:**
-   `CLS Token` (indeks 0) dipisahkan untuk fitur semantik global `(B, 128)`. Sisa 196 token patch diisolasi `(B, 196, 768)`.
-
-3. **Reshape 1D ke Grid 2D:**
-   Karena $\sqrt{196} = 14$, 196 token 1D dilipat kembali menjadi matriks 2D:
-   $$\text{Sequence 1D: } (B, 196, 768) \xrightarrow{\text{permute \& reshape}} \text{Grid 2D: } (B, 768, 14, 14)$$
-
-4. **Spatial Bilinear Interpolation ($14 \times 14 \rightarrow 7 \times 7$):**
-   Grid $14 \times 14$ ViT diperkecil menjadi $7 \times 7$ menggunakan `F.interpolate` agar ukurannya **tepat sama** dengan output ConvNeXt Stage 4 `(B, 768, 7, 7)`.
-
-5. **Concatenation & $1 \times 1$ Conv Fusion:**
-   Kedua feature map $7 \times 7$ ditumpuk pada dimensi channel:
-   $$(B, 768, 7, 7) + (B, 768, 7, 7) \xrightarrow{\text{torch.cat}} (B, 1536, 7, 7) \xrightarrow{1\times 1 \text{ Conv}} (B, 512, 7, 7)$$
+Seluruh definisi arsitektur tersedia di direktori [`models/ablasi/`](models/ablasi/).
 
 ---
 
-## 3. Di Mana Lokasi Penggabungan Terjadi?
+## 2. Dataset (`CelebA-Spoof` — Split 80:10:10 Subject-Independent)
 
-Penggabungan dilakukan di **AKHIR STAGE (Late Feature-Level Fusion)** setelah **Stage 4 ConvNeXt** dan **Block 12 ViT+S-Adapter**, BUKAN di setiap intermediate stage.
+Dataset yang digunakan adalah **CelebA-Spoof** (*Zhang et al., ECCV 2020*). Seluruh data berlabel yang tersedia pada rilis publik digabung (**561.575 citra** dari **9.193 subjek**) lalu dibagi ulang secara **subject-independent (berbasis ID subjek)** dengan proporsi **80 : 10 : 10** agar tidak terjadi kebocoran data (*data leakage*) antar *split*.
 
-### Mengapa Late Fusion Dipilih?
-1. **Inkompatibilitas ViT Isotropik:** ViT-B/16 mempertahankan jumlah token konstan (196 token) dari Block 1 sampai 12. Menggabungkan per-stage dengan ConvNeXt yang ukurannya mengecil ($56\times56 \rightarrow 28\times28 \rightarrow 14\times14 \rightarrow 7\times7$) akan merusak pretrained weights bawaan ViT.
-2. **High-Level Semantic Features:** Stage 4 dan Block 12 memuat abstrak semantik paling matang mengenai indikasi pemalsuan wajah.
-3. **Hemat Memori GPU:** Cross-Attention pada grid $7 \times 7$ jauh lebih ringan dibanding pada grid $56 \times 56$ (mencegah *CUDA Out of Memory*).
+| Bagian | Subjek | Citra | % Citra | Live | Spoof | % Live | % Spoof |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Train** | 7.352 | 449.081 | 79,97% | 145.929 | 303.152 | 32,50% | 67,50% |
+| **Validation** | 913 | 55.929 | 9,96% | 18.318 | 37.611 | 32,75% | 67,25% |
+| **Test** | 928 | 56.565 | 10,07% | 18.138 | 38.427 | 32,07% | 67,93% |
+| **Total** | **9.193** | **561.575** | **100%** | **182.385** | **379.190** | **32,48%** | **67,52%** |
 
 ---
 
-## 4. Struktur File & Kode Program (Server & Jupyter Ready)
+## 3. Spesifikasi Training & Hyperparameter
+
+- **Resolusi Input (`Imgsz`)**: `224 × 224` piksel
+- **Mode Pelatihan**: `Freeze` (*pretrained backbone* dibekukan; hanya melatih *S-Adapter*, *Bridge/Fusion*, dan *Classification Head*)
+- **Loss Function**: `FocalLoss` (menangani ketidakseimbangan kelas ~1 : 2 antara `Live` dan `Spoof`)
+- **Optimizer**: `AdamW`
+- **Grid Search Learning Rate (`Adapter / Head`)**:
+  - `1e-4 / 1e-3`
+  - `5e-5 / 1e-3`
+  - `1e-5 / 1e-3`
+- **Grid Search Batch Size**: `64`, `32`, `16`
+- **Epoch & Early Stopping**: Maksimal `25` epoch dengan `Patience = 5`
+- **Dropout**: `0.1 / 0.3` (Hybrid) dan `0.3` (Baseline)
+- **Lingkungan Komputasi**: PyTorch (presisi campuran `bf16`) pada GPU `NVIDIA H200 MIG 1g.18gb`
+
+---
+
+## 4. Metrik Evaluasi
+
+Evaluasi dilakukan mengikuti standar pengujian *Face Anti-Spoofing* (**ISO/IEC 30107-3**):
+- **AUC-ROC**: Luas area di bawah kurva ROC untuk mengukur separabilitas kelas *Live* vs *Spoof*.
+- **EER** (*Equal Error Rate*): Titik kesalahan ketika `FAR = FRR`.
+- **APCER** (*Attack Presentation Classification Error Rate*): Tingkat kesalahan mengklasifikasikan serangan (*Spoof*) sebagai *Live*.
+- **BPCER** (*Bonafide Presentation Classification Error Rate*): Tingkat kesalahan mengklasifikasikan wajah asli (*Live*) sebagai *Spoof*.
+- **HTER** (*Half Total Error Rate*): Rata-rata dari `APCER` dan `BPCER`, yaitu `(APCER + BPCER) / 2`.
+- **Accuracy**: Akurasi klasifikasi pada threshold default (`0.5`) maupun threshold optimal validasi (`ValThr`).
+
+---
+
+## 5. Struktur Direktori Utama
 
 ```text
-Test_TA/
+TA-TI-Kel-04/
 ├── models/
-│   └── hybrid_convnext_vit_s_adapter.py    # Arsitektur: Dual-Branch Hybrid Token S-Adapter (ConvNeXt-Tiny + ViT-Tiny)
-├── checkpoints/
-│   └── best_token_hybrid_model.pth     # Checkpoint model Hybrid Token terbaik
-├── CelebA_Spoof/                       # Dataset resmi CelebA-Spoof (Train/Test + Bounding Box txt)
-├── Hybrid_Token_ConvNeXt_Tiny_ViT_Tiny.ipynb  # Notebook Jupyter interaktif (visualisasi, training, evaluasi)
-├── train_hybrid_token.py               # Script training utama di server (Focal Loss, LR bertingkat, BBox scaling)
-├── test_image.py                       # Skrip inferensi 1 file foto wajah
-├── test_webcam.py                      # Skrip inferensi webcam real-time
-├── requirements.txt                    # Daftar dependensi library
-├── .gitignore                          # Filter file bobot besar & cache git
-└── README.md                           # Dokumentasi proyek
+│   ├── hybrid_convnext_vit_s_adapter.py   # Arsitektur Dual-Branch Hybrid + S-Adapter + FocalLoss
+│   ├── convnext_s_adapter.py              # Arsitektur Baseline ConvNeXt + S-Adapter
+│   ├── vit_s_adapter.py                   # Arsitektur Baseline ViT + S-Adapter
+│   └── ablasi/                            # Konfigurasi 15 model (h1..h9, c1..c3, v4..v6)
+├── eksperimen_split_resmi/
+│   ├── buat_split.py                      # Generator split 80:10:10 subject-independent
+│   ├── common.py                          # Dataset loader, metrik evaluasi, konfigurasi model & optimizer
+│   ├── train.py                           # Skrip training, validasi, early stopping, dan evaluasi test
+│   ├── run_grid_search.sh                 # Runner grid search (3 LR × 3 Batch Size per model)
+│   ├── rekap_grid_search.py               # Rekap otomatis hasil grid search ke CSV
+│   └── split_80_10_10/ringkasan_split.csv # Ringkasan statistik split dataset
+├── requirements.txt                       # Daftar dependensi Python
+└── README.md
 ```
 
 ---
 
-## 5. Hasil Evaluasi Model
+## 6. Cara Menjalankan
 
-Pengujian pada dataset CelebA-Spoof dengan evaluasi ISO/IEC Face Anti-Spoofing:
-
-| Metrik Evaluasi | Hybrid Token (ViT-Tiny + ConvNeXt-Tiny + S-Adapter) | Keterangan |
-| :--- | :--- | :--- |
-| **Accuracy (%)** | **83.64%** | Evaluasi pada data independen subjek |
-| **AUC Score** | **0.8842** | Kemampuan memisahkan kelas Live vs Spoof |
-| **HTER Error Rate (%)** | **16.36%** | Rata-rata error (APCER + BPCER) / 2 |
-| **Trainable Params (M)** | **16.81M (48.5%)** | Hemat memori GPU berkat PEFT S-Adapter |
-| **Total Params (M)** | 34.68M | Jauh lebih ringan dibanding ViT-Base (119M) |
-
----
-
-## 6. Panduan Menjalankan Program
-
-### Pilihan 1: Melalui Jupyter Notebook (Interaktif & Visual)
-Buka file **`Hybrid_Token_ConvNeXt_Tiny_ViT_Tiny.ipynb`** menggunakan VS Code, Jupyter Lab, atau Google Colab.
-* Cell 1 - 4: Eksplorasi dataset & visualisasi sampel wajah Live vs Spoof beserta Bounding Box.
-* Cell 5 - 7: Arsitektur ConvNeXt-Tiny + ViT-Tiny dengan S-Adapter dan verifikasi tensor sesuai diagram.
-* Cell 8 - 10: Training interaktif dengan progress bar tqdm.
-* Cell 11 - 13: Plot grafik training, kurva ROC, dan inferensi visual foto wajah baru.
-
-### Pilihan 2: Melalui Command Line di Server GPU (Background / Non-Stop)
 ```bash
-# 1. Install dependencies
+# 1. Install dependensi
 pip install -r requirements.txt
 
-# 2. Mode Cepat (500 sampel untuk sanity check)
-python train_hybrid_token.py --samples 500 --epochs 10 --batch_size 16
+# 2. Jalankan grid search untuk satu model (contoh: H3)
+bash eksperimen_split_resmi/run_grid_search.sh h3
 
-# Mode Full Training di GPU Server (Gunakan tmux / nohup agar tidak putus)
-nohup python train_hybrid_token.py --samples -1 --epochs 25 --batch_size 32 --workers 4 > training.log 2>&1 &
-
-# Memantau log training realtime di server
-tail -f training.log
-```
-
-### C. Pengujian Inferensi 1 Foto Wajah
-```bash
-python test_image.py --image path/ke/foto_wajah.jpg
-```
-
-### D. Pengujian Realtime Webcam (Lokal)
-```bash
-python test_webcam.py
+# 3. Rekap seluruh hasil eksperimen grid search
+python eksperimen_split_resmi/rekap_grid_search.py
 ```
 
 ---
 
-## 7. Pertanyaan Panduan untuk AI Lain / Dosen Penguji
+## Referensi Dataset
 
-Jika Anda ingin menanyakan atau memverifikasi proyek ini ke AI lain (seperti ChatGPT, Claude, GPT-4o, atau DeepSeek), Anda bisa menyalin prompt berikut:
-
-> *"Saya memiliki proyek Face Anti-Spoofing yang menggabungkan ViT-B/16 (dengan S-Adapter) dan ConvNeXt-Tiny. ViT menghasilkan token 1D (197, 768) dan ConvNeXt Stage 4 menghasilkan feature map 2D (768, 7, 7). Model ini memisahkan CLS token, lalu meng-reshape 196 patch token menjadi grid 2D 14x14, menurunkan ukurannya via bilinear interpolation menjadi 7x7, lalu menumpuknya (concat) dengan feature map ConvNeXt dan memprosesnya via 1x1 Conv serta Multi-Head Cross Attention. Apakah teknik konversi token ke 2D feature map ini secara teori deep learning valid dan efisien?"*
+> Y. Zhang, Z. Yin, Y. Li, G. Yin, J. Yan, J. Shao, and Z. Liu, *"CelebA-Spoof: Large-Scale Face Anti-Spoofing Dataset with Rich Annotations,"* in **Proceedings of the European Conference on Computer Vision (ECCV)**, 2020. [[arXiv:2007.12342](https://arxiv.org/abs/2007.12342)] [[CUHK MMLab](https://mmlab.ie.cuhk.edu.hk/projects/CelebA/CelebA_Spoof.html)]
