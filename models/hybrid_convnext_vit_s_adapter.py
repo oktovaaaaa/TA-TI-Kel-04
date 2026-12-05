@@ -254,6 +254,8 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
     5. Global Pooling  : Average pooling over 245 tokens -> (B, d)
     6. MLP Classifier  : Linear(d -> 256) -> ReLU -> Dropout -> Linear(256 -> 2)
     """
+
+    # ini hanya default tergantung arsitektur  yang dipilih 
     def __init__(
         self,
         vit_name: str = "vit_tiny_patch16_224",
@@ -293,6 +295,8 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
         )
 
         # [FUSI 1] Cross-Attention Bidireksional (Local <-> Global) dengan Dropout 0.1 (standar Transformer)
+        # [FUSI 1] Cross-Attention Bidireksional (Local <-> Global) dengan Dropout 0.1:
+        # Standar Transformer (Vaswani 2017 / ViT 2021): 0.1 cukup menjaga agar fitur tekstur halus spoofing tidak rusak.
         self.cross_attention = BidirectionalTokenCrossAttention(
             embed_dim=self.embed_dim,
             num_heads=num_heads,
@@ -300,6 +304,7 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
         )
 
         # [FUSI 2] Menggabungkan 49 token lokal + 196 token global = 245 token, lalu dimurnikan (Dropout 0.1)
+        # [FUSI 2] Gabung 49 token lokal + 196 token global = 245 token, lalu dimurnikan (Dropout 0.1)
         self.refinement_block = TokenRefinementBlock(
             embed_dim=self.embed_dim,
             num_heads=num_heads,
@@ -308,6 +313,7 @@ class HybridTokenSAdapterConvNeXt(nn.Module):
         )
 
         # [FUSI 3] Classifier Head: Global Average Pooling -> Linear(d->256) -> ReLU -> Dropout(0.3) -> Linear(256->2)
+        # Dropout 0.3 (mematikan 30% neuron acak saat training, nonaktif saat test) sebagai rem utama pencegah overfitting.
         self.classifier = TokenAntiSpoofingClassifier(
             embed_dim=self.embed_dim,
             num_classes=num_classes,

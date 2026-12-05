@@ -216,9 +216,12 @@ def kelompok_parameter(model: nn.Module) -> dict:
     return grup
 
 
-# [3] OPTIMIZER AdamW (Differential Learning Rate):
-# - adapter (S-Adapter + ConvNeXt stage 4) : lr_adapter (divariasikan di Grid Search: 1e-4, 5e-5, 1e-5)
-# - head (Cross-Attention, Refinement, Classifier) : lr_head = 1e-3 (tetap)
+# [3] OPTIMIZER AdamW (Differential Learning Rate - kecepatan belajar dibedakan tiap bagian):
+#   - Learning Rate (LR) = besar langkah pembaruan bobot setiap iterasi training.
+#   - adapter (S-Adapter + ConvNeXt stage 4) : lr_adapter kecil (1e-4 / 5e-5 / 1e-5) agar adaptasinya
+#     halus dan tidak merusak bobot pretrained ImageNet.
+#   - head (Cross-Attention, Refinement, Classifier) : lr_head tetap 1e-3 (0.001, lebih besar) karena
+#     lapisan fusi & klasifikasi ini baru diinisialisasi dari acak/nol sehingga perlu belajar lebih cepat.
 def buat_optimizer(model, lr_backbone, lr_adapter, lr_head):
     grup = kelompok_parameter(model)
     param_groups = []
