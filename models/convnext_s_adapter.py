@@ -31,7 +31,7 @@ class ConvNeXtSAdapter(nn.Module):
         "convnext_tiny": "convnext_tiny", "convnext_small": "convnext_small", "convnext_base": "convnext_base",
     }
 
-    def __init__(
+    def __init__(   
         self,
         variant: str = "small",
         adapter_bottleneck: int = 8,

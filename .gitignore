@@ -45,6 +45,10 @@ wandb/
 # Split CSV besar (otomatis dibuat ulang oleh buat_split.py di server)
 eksperimen_split_resmi/split_*/split.csv
 
+# Video files
+video/
+*.mp4
+
 # IDE files
 .vscode/
 .idea/
