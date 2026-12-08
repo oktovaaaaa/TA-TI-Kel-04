@@ -327,7 +327,7 @@ def plot_history(hist: pd.DataFrame, judul: str, path: Path):
         ("AUC", ["train_auc", "val_auc", "test_auc"]),
         ("HTER", ["train_hter", "val_hter", "test_hter"]),
         ("APCER & BPCER (val)", ["val_apcer", "val_bpcer"]),
-        ("Waktu per epoch (detik)", ["train_time_sec", "val_time_sec", "test_time_sec"]),
+        ("APCER & BPCER (test)", ["test_apcer", "test_bpcer"]),
     ]
     for ax, (t, cols) in zip(axes.flat, panel):
         for c in cols:

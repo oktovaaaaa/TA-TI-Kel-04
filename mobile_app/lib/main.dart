@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:http/http.dart' as http;
@@ -27,44 +28,95 @@ class FaceAntiSpoofingApp extends StatelessWidget {
       title: 'Face Anti-Spoofing',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF121212),
-        colorScheme: const ColorScheme.dark(
-          primary: Colors.blueAccent,
-          secondary: Colors.greenAccent,
-          error: Colors.redAccent,
-          surface: Color(0xFF1E1E1E),
+        brightness: Brightness.light,
+        scaffoldBackgroundColor: const Color(0xFFFAFAFC),
+        colorScheme: const ColorScheme.light(
+          primary: Color(0xFF1D61E7),
+          secondary: Color(0xFF16A34A),
+          error: Color(0xFFDC2626),
+          surface: Colors.white,
         ),
+        useMaterial3: true,
       ),
-      home: const SimpleScannerScreen(),
+      home: const AbsensiHomeScreen(),
     );
   }
 }
 
-class SimpleScannerScreen extends StatefulWidget {
-  const SimpleScannerScreen({super.key});
+class ScanHistoryItem {
+  final DateTime time;
+  final String label;
+  final bool isLive;
+  final bool faceDetected;
+  final double confLive;
+  final double confSpoof;
+  final double latencyMs;
+  final String source; // "Live" atau "Foto"
 
-  @override
-  State<SimpleScannerScreen> createState() => _SimpleScannerScreenState();
+  ScanHistoryItem({
+    required this.time,
+    required this.label,
+    required this.isLive,
+    required this.faceDetected,
+    required this.confLive,
+    required this.confSpoof,
+    required this.latencyMs,
+    required this.source,
+  });
 }
 
-class _SimpleScannerScreenState extends State<SimpleScannerScreen> {
+class AbsensiHomeScreen extends StatefulWidget {
+  const AbsensiHomeScreen({super.key});
+
+  @override
+  State<AbsensiHomeScreen> createState() => _AbsensiHomeScreenState();
+}
+
+class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
+  static const String _serverUrl = "http://100.68.116.102:8000";
+
   CameraController? _cameraController;
   int _selectedCameraIndex = 0;
   bool _isCameraReady = false;
   bool _isProcessing = false;
-  String _serverUrl = "http://100.68.116.102:8000";
-  bool _isServerConnected = false;
-  Map<String, dynamic>? _scanResult;
-  File? _lastScannedImage;
+  bool _isLiveMode = true;
+  int _currentTab = 0; // 0: Beranda, 1: Kamera, 2: Riwayat, 3: Profil
 
+  Map<String, dynamic>? _scanResult;
+  List<double>? _faceBox; // [x1, y1, x2, y2] dalam koordinat piksel gambar
+  Size? _lastImageSize;
+  File? _pickedImage;
+  Timer? _liveTimer;
+
+  final List<ScanHistoryItem> _history = [];
   final ImagePicker _picker = ImagePicker();
+
+  bool get _isFrontCamera =>
+      cameras.isNotEmpty &&
+      _selectedCameraIndex < cameras.length &&
+      cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.front;
 
   @override
   void initState() {
     super.initState();
-    _initCamera();
-    _checkServerHealth();
+    _startLiveScanLoop();
+  }
+
+  void _startLiveScanLoop() {
+    _liveTimer?.cancel();
+    _liveTimer = Timer.periodic(const Duration(milliseconds: 800), (_) {
+      if (!mounted) return;
+      if (_currentTab == 1 && _isLiveMode && _isCameraReady && !_isProcessing) {
+        _scanFromCamera(silent: true);
+      }
+    });
+  }
+
+  void _onTabSelected(int idx) {
+    setState(() => _currentTab = idx);
+    if (idx == 1 && !_isCameraReady) {
+      _initCamera();
+    }
   }
 
   Future<void> _initCamera() async {
@@ -73,16 +125,17 @@ class _SimpleScannerScreenState extends State<SimpleScannerScreen> {
         cameras = await availableCameras();
       }
       if (cameras.isNotEmpty) {
-        // Cari kamera depan terlebih dahulu
-        int frontCam = cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.front);
+        int frontCam = cameras.indexWhere(
+          (c) => c.lensDirection == CameraLensDirection.front,
+        );
         _selectedCameraIndex = frontCam != -1 ? frontCam : 0;
         await _startCamera(_selectedCameraIndex);
       } else {
-        setState(() => _isCameraReady = false);
+        if (mounted) setState(() => _isCameraReady = false);
       }
     } catch (e) {
       debugPrint("Gagal load camera: $e");
-      setState(() => _isCameraReady = false);
+      if (mounted) setState(() => _isCameraReady = false);
     }
   }
 
@@ -122,120 +175,144 @@ class _SimpleScannerScreenState extends State<SimpleScannerScreen> {
     await _startCamera(_selectedCameraIndex);
   }
 
-  Future<void> _checkServerHealth() async {
-    try {
-      final res = await http.get(Uri.parse("$_serverUrl/ping")).timeout(const Duration(seconds: 4));
-      if (res.statusCode == 200) {
-        if (mounted) setState(() => _isServerConnected = true);
-      } else {
-        if (mounted) setState(() => _isServerConnected = false);
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isServerConnected = false);
-    }
-  }
-
-  Future<void> _scanFromCamera() async {
+  Future<void> _scanFromCamera({bool silent = false}) async {
     if (_isProcessing) return;
-
     if (_cameraController == null || !_cameraController!.value.isInitialized) {
-      _showSnackbar("Kamera belum aktif. Silakan pilih foto dari Galeri.");
+      if (!silent) {
+        _showSnackbar("Kamera belum aktif. Gunakan tombol Input Foto.");
+      }
       return;
     }
 
     setState(() => _isProcessing = true);
-
     try {
-      // Ambil foto dengan timeout 5 detik agar tidak macet di emulator
       final XFile picture = await _cameraController!.takePicture().timeout(
         const Duration(seconds: 5),
-        onTimeout: () => throw TimeoutException("Kamera emulator tidak merespon."),
+        onTimeout: () => throw TimeoutException("Kamera tidak merespon."),
       );
-
-      final file = File(picture.path);
-      setState(() => _lastScannedImage = file);
-      await _sendImageToServer(file);
+      await _sendImageToServer(
+        File(picture.path),
+        source: "Live",
+        silent: silent,
+      );
     } catch (e) {
-      _showSnackbar("Gagal ambil foto kamera: $e. Coba gunakan tombol Galeri.");
+      if (!silent) _showSnackbar("Gagal ambil frame kamera: $e");
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
   }
 
   Future<void> _pickFromGallery() async {
-    if (_isProcessing) return;
+    if (_isProcessing && !_isLiveMode) return;
 
     final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
     if (image == null) return;
 
     final file = File(image.path);
     setState(() {
+      _currentTab = 1;
+      _isLiveMode = false;
+      _pickedImage = file;
       _isProcessing = true;
-      _lastScannedImage = file;
+      _scanResult = null;
+      _faceBox = null;
     });
 
-    await _sendImageToServer(file);
+    await _sendImageToServer(file, source: "Foto", silent: false);
     if (mounted) setState(() => _isProcessing = false);
   }
 
-  Future<void> _sendImageToServer(File file) async {
+  void _backToLiveMode() {
+    setState(() {
+      _isLiveMode = true;
+      _pickedImage = null;
+      _scanResult = null;
+      _faceBox = null;
+    });
+    if (!_isCameraReady) _initCamera();
+  }
+
+  double _toPct(dynamic v) {
+    final d = (v as num?)?.toDouble() ?? 0.0;
+    return d <= 1.0 ? d * 100.0 : d;
+  }
+
+  Future<void> _sendImageToServer(
+    File file, {
+    required String source,
+    bool silent = false,
+  }) async {
     try {
-      var request = http.MultipartRequest("POST", Uri.parse("$_serverUrl/predict"));
+      // Ambil dimensi gambar asli agar kotak wajah pas dengan preview
+      final bytes = await file.readAsBytes();
+      final decoded = await decodeImageFromList(bytes);
+      final imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
+
+      var request = http.MultipartRequest(
+        "POST",
+        Uri.parse("$_serverUrl/predict"),
+      );
       request.files.add(await http.MultipartFile.fromPath("image", file.path));
 
-      var streamedResponse = await request.send().timeout(const Duration(seconds: 10));
+      var streamedResponse = await request.send().timeout(
+        const Duration(seconds: 10),
+      );
       var response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
-        final data = json.decode(response.body);
+        final data = json.decode(response.body) as Map<String, dynamic>;
+        final String prediction = data["prediction"] ?? "";
+        final bool faceDetected =
+            data["face_detected"] ?? (prediction != "NO_FACE");
+        final bool isLive = data["is_live"] ?? false;
+        final double confLive = _toPct(data["confidence_live"]);
+        final double confSpoof = _toPct(data["confidence_spoof"]);
+        final double latency = (data["latency_ms"] as num?)?.toDouble() ?? 0.0;
+
+        List<double>? box;
+        if (faceDetected &&
+            data["box"] is List &&
+            (data["box"] as List).length == 4) {
+          box = (data["box"] as List)
+              .map((e) => (e as num).toDouble())
+              .toList();
+        }
+
         if (mounted) {
           setState(() {
             _scanResult = data;
-            _isServerConnected = true;
+            _faceBox = box;
+            _lastImageSize = imgSize;
+            if (faceDetected || source == "Foto") {
+              _history.insert(
+                0,
+                ScanHistoryItem(
+                  time: DateTime.now(),
+                  label: !faceDetected
+                      ? "TIDAK ADA WAJAH"
+                      : (isLive ? "LIVE (ASLI)" : "SPOOF (PALSU)"),
+                  isLive: isLive,
+                  faceDetected: faceDetected,
+                  confLive: confLive,
+                  confSpoof: confSpoof,
+                  latencyMs: latency,
+                  source: source,
+                ),
+              );
+              if (_history.length > 30) _history.removeLast();
+            }
           });
         }
       } else {
-        _showSnackbar("Server error: kode ${response.statusCode}");
+        if (!silent) {
+          _showSnackbar("Gagal memproses gambar (kode ${response.statusCode})");
+        }
       }
     } catch (e) {
-      _showSnackbar("Koneksi gagal ke $_serverUrl. Periksa server/Tailscale.");
-      if (mounted) setState(() => _isServerConnected = false);
+      if (!silent) {
+        _showSnackbar("Koneksi gagal. Pastikan jaringan aktif.");
+      }
     }
-  }
-
-  void _showSettingsDialog() {
-    final controller = TextEditingController(text: _serverUrl);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("Pengaturan Server GPU"),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text("Masukkan URL Tailscale Server:", style: TextStyle(fontSize: 13)),
-            const SizedBox(height: 10),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: "http://100.68.116.102:8000",
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Batal")),
-          ElevatedButton(
-            onPressed: () {
-              setState(() => _serverUrl = controller.text.trim());
-              Navigator.pop(ctx);
-              _checkServerHealth();
-            },
-            child: const Text("Simpan & Tes"),
-          ),
-        ],
-      ),
-    );
   }
 
   void _showSnackbar(String msg) {
@@ -247,6 +324,7 @@ class _SimpleScannerScreenState extends State<SimpleScannerScreen> {
 
   @override
   void dispose() {
+    _liveTimer?.cancel();
     _cameraController?.dispose();
     super.dispose();
   }
@@ -254,361 +332,856 @@ class _SimpleScannerScreenState extends State<SimpleScannerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("Face Anti-Spoofing", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-        backgroundColor: const Color(0xFF1E1E1E),
-        elevation: 0,
-        actions: [
-          // Badge Status Koneksi Server
-          Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              margin: const EdgeInsets.only(right: 8),
-              decoration: BoxDecoration(
-                color: _isServerConnected ? Colors.green.withValues(alpha: 0.2) : Colors.red.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: _isServerConnected ? Colors.green : Colors.red),
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(radius: 4, backgroundColor: _isServerConnected ? Colors.green : Colors.red),
-                  const SizedBox(width: 6),
-                  Text(
-                    _isServerConnected ? "ONLINE" : "OFFLINE",
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: _isServerConnected ? Colors.greenAccent : Colors.redAccent,
-                    ),
-                  ),
-                ],
-              ),
+      backgroundColor: const Color(0xFFFAFAFC),
+      body: SafeArea(
+        child: IndexedStack(
+          index: _currentTab,
+          children: [
+            _buildBerandaTab(),
+            _buildKameraTab(),
+            _buildRiwayatTab(),
+            _buildProfilTab(),
+          ],
+        ),
+      ),
+      bottomNavigationBar: _buildBottomNav(),
+    );
+  }
+
+  // ============================================================
+  // TAB 0: BERANDA
+  // ============================================================
+  Widget _buildBerandaTab() {
+    final last = _history.isNotEmpty ? _history.first : null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 16),
+          const Text(
+            "Beranda",
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF111827),
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: "Pengaturan IP",
-            onPressed: _showSettingsDialog,
+          const SizedBox(height: 2),
+          const Text(
+            "Sistem Scan Wajah Face Anti-Spoofing",
+            style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 1. Tampilan Kamera (Polos & Jelas)
-            Expanded(
-              flex: 5,
-              child: Container(
-                margin: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.black,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white24, width: 1.5),
+          const SizedBox(height: 24),
+
+          // Kartu Utama Beranda
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF1D61E7), Color(0xFF3B82F6)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF1D61E7).withValues(alpha: 0.28),
+                  blurRadius: 16,
+                  offset: const Offset(0, 8),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  fit: StackFit.expand,
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "Siap Melakukan Scan Wajah?",
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 21,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  "Buka menu Kamera untuk deteksi wajah secara realtime, atau pilih Input Foto dari galeri.",
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
                   children: [
-                    if (_isCameraReady && _cameraController != null)
-                      CameraPreview(_cameraController!)
-                    else
-                      Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.videocam_off_outlined, size: 48, color: Colors.white54),
-                              const SizedBox(height: 12),
-                              const Text(
-                                "Kamera Emulator Belum Aktif",
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                              ),
-                              const SizedBox(height: 6),
-                              const Text(
-                                "Hubungkan webcam di emulator via (... -> Camera -> Webcam0),\natau gunakan tombol 'Galeri' di bawah untuk uji coba foto.",
-                                textAlign: TextAlign.center,
-                                style: TextStyle(fontSize: 12, color: Colors.white60),
-                              ),
-                              const SizedBox(height: 12),
-                              OutlinedButton.icon(
-                                onPressed: _initCamera,
-                                icon: const Icon(Icons.refresh, size: 16),
-                                label: const Text("Coba Muat Ulang Kamera"),
-                              ),
-                            ],
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF1D61E7),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
                           ),
                         ),
+                        onPressed: () {
+                          _backToLiveMode();
+                          _onTabSelected(1);
+                        },
+                        icon: const Icon(Icons.videocam_rounded, size: 20),
+                        label: const Text(
+                          "Buka Kamera",
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
                       ),
-
-                    // Kotak Panduan Posisi Wajah Simpel (Garis Putih Tipis)
-                    Center(
-                      child: Container(
-                        width: 220,
-                        height: 280,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(120),
-                          border: Border.all(
-                            color: _isProcessing ? Colors.blueAccent : Colors.white54,
-                            width: 2,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white70),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
                           ),
+                        ),
+                        onPressed: _pickFromGallery,
+                        icon: const Icon(
+                          Icons.photo_library_outlined,
+                          size: 20,
+                        ),
+                        label: const Text(
+                          "Input Foto",
+                          style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
                     ),
                   ],
                 ),
-              ),
+              ],
             ),
+          ),
 
-            // 2. Banner Hasil Deteksi (Polos & Jelas: LIVE atau SPOOF)
-            Expanded(
-              flex: 3,
-              child: Container(
-                width: double.infinity,
-                margin: const EdgeInsets.symmetric(horizontal: 12),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E1E),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _scanResult == null
-                        ? Colors.white12
-                        : (_scanResult!["prediction"] == "NO_FACE"
-                            ? Colors.amber
-                            : (_scanResult!["is_live"] == true ? Colors.green : Colors.red)),
-                    width: 2,
-                  ),
-                ),
-                child: _isProcessing
-                    ? const Center(
+          const SizedBox(height: 24),
+          const Text(
+            "Deteksi Terakhir",
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF111827),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: last == null
+                ? const Text(
+                    "Belum ada riwayat scan wajah. Pilih Buka Kamera untuk memulai deteksi realtime.",
+                    style: TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
+                  )
+                : Row(
+                    children: [
+                      Icon(
+                        last.isLive
+                            ? Icons.verified_user_rounded
+                            : Icons.gpp_bad_rounded,
+                        color: last.isLive
+                            ? const Color(0xFF16A34A)
+                            : const Color(0xFFDC2626),
+                        size: 32,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
                         child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: CircularProgressIndicator(color: Colors.blueAccent, strokeWidth: 2.5),
-                            ),
-                            SizedBox(height: 12),
                             Text(
-                              "Sedang menguji keaslian wajah di GPU...",
-                              style: TextStyle(color: Colors.white70, fontSize: 13),
+                              last.label,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: last.isLive
+                                    ? const Color(0xFF16A34A)
+                                    : const Color(0xFFDC2626),
+                              ),
+                            ),
+                            Text(
+                              "Live ${last.confLive.toStringAsFixed(1)}% · Spoof ${last.confSpoof.toStringAsFixed(1)}% · ${last.source}",
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF6B7280),
+                              ),
                             ),
                           ],
                         ),
-                      )
-                    : (_scanResult == null
-                        ? const Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.face_retouching_natural, size: 36, color: Colors.white38),
-                                SizedBox(height: 8),
-                                Text(
-                                  "Belum Ada Pemindaian",
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white70),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  "Tekan 'Ambil Foto' atau 'Pilih dari Galeri'",
-                                  style: TextStyle(fontSize: 12, color: Colors.white38),
-                                ),
-                              ],
-                            ),
-                          )
-                        : _buildResultView(_scanResult!)),
-              ),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // TAB 1: KAMERA (REALTIME + KOTAK WAJAH MENGIKUTI MUKA)
+  // ============================================================
+  Widget _buildKameraTab() {
+    final data = _scanResult;
+    final String prediction = data?["prediction"] ?? "";
+    final bool hasResult = data != null;
+    final bool faceDetected =
+        data?["face_detected"] ?? (prediction != "NO_FACE");
+    final bool isLive = data?["is_live"] ?? false;
+    final double confLive = _toPct(data?["confidence_live"]);
+    final double confSpoof = _toPct(data?["confidence_spoof"]);
+    final double latency = (data?["latency_ms"] as num?)?.toDouble() ?? 0.0;
+
+    String titleText = "Scan Wajah Anda";
+    Color titleColor = const Color(0xFF111827);
+    String subtitleText = "Pastikan wajah terlihat jelas di kamera";
+
+    if (hasResult) {
+      if (!faceDetected || prediction == "NO_FACE") {
+        titleText = "Wajah Tidak Terdeteksi";
+        titleColor = const Color(0xFFD97706);
+        subtitleText = "Arahkan wajah Anda ke depan kamera";
+      } else if (isLive) {
+        titleText = "Wajah Asli (LIVE)";
+        titleColor = const Color(0xFF16A34A);
+        subtitleText =
+            "Live ${confLive.toStringAsFixed(1)}% · Spoof ${confSpoof.toStringAsFixed(1)}% · ${latency.toStringAsFixed(0)} ms";
+      } else {
+        titleText = "Terdeteksi Spoof";
+        titleColor = const Color(0xFFDC2626);
+        subtitleText =
+            "Spoof ${confSpoof.toStringAsFixed(1)}% · Live ${confLive.toStringAsFixed(1)}% · ${latency.toStringAsFixed(0)} ms";
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Column(
+        children: [
+          const SizedBox(height: 14),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Scan Wajahi",
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF111827),
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  "Scan wajah untuk absen masuk",
+                  style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
+                ),
+              ],
             ),
+          ),
 
-            const SizedBox(height: 10),
+          const SizedBox(height: 16),
 
-            // 3. Tombol Aksi Bawah (Sederhana & Bersih)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Row(
-                children: [
-                  // Tombol Galeri
-                  Expanded(
-                    flex: 2,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: _isProcessing ? null : _pickFromGallery,
-                      icon: const Icon(Icons.photo_library),
-                      label: const Text("Galeri"),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-
-                  // Tombol Utama Ambil Foto / Scan
-                  Expanded(
-                    flex: 3,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.blueAccent,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: _isProcessing ? null : _scanFromCamera,
-                      icon: _isProcessing
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                            )
-                          : const Icon(Icons.camera_alt, color: Colors.white),
-                      label: Text(
-                        _isProcessing ? "MEMPROSES..." : "AMBIL FOTO",
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-
-                  // Tombol Putar Kamera
-                  IconButton.outlined(
-                    style: IconButton.styleFrom(
-                      padding: const EdgeInsets.all(12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: _isProcessing ? null : _switchCamera,
-                    icon: const Icon(Icons.flip_camera_android),
-                    tooltip: "Ganti Kamera",
+          // Frame Kamera + Kotak Deteksi Wajah Mengikuti Muka
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE5E7EB),
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (!_isLiveMode && _pickedImage != null)
+                    Image.file(_pickedImage!, fit: BoxFit.cover)
+                  else if (_isCameraReady && _cameraController != null)
+                    FittedBox(
+                      fit: BoxFit.cover,
+                      child: SizedBox(
+                        width:
+                            _cameraController!.value.previewSize?.height ?? 480,
+                        height:
+                            _cameraController!.value.previewSize?.width ?? 640,
+                        child: AspectRatio(
+                          aspectRatio: 1 / _cameraController!.value.aspectRatio,
+                          child: CameraPreview(_cameraController!),
+                        ),
+                      ),
+                    )
+                  else
+                    const Center(
+                      child: CircularProgressIndicator(
+                        color: Color(0xFF1D61E7),
+                      ),
+                    ),
+
+                  // Kotak Mengikuti Wajah (Bounding Box) dari Server
+                  if (_faceBox != null && _lastImageSize != null)
+                    IgnorePointer(
+                      child: CustomPaint(
+                        painter: _FaceBoxPainter(
+                          box: _faceBox!,
+                          imageSize: _lastImageSize!,
+                          isLive: isLive,
+                          label: isLive
+                              ? "LIVE ${confLive.toStringAsFixed(1)}%"
+                              : "SPOOF ${confSpoof.toStringAsFixed(1)}%",
+                          mirrorX: _isLiveMode && _isFrontCamera,
+                        ),
+                      ),
+                    ),
+
+                  // Tombol Kembali ke Kamera / Ganti Kamera di pojok kanan atas
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: !_isLiveMode
+                        ? TextButton.icon(
+                            style: TextButton.styleFrom(
+                              backgroundColor: Colors.black.withValues(
+                                alpha: 0.55,
+                              ),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                            ),
+                            onPressed: _backToLiveMode,
+                            icon: const Icon(Icons.videocam_rounded, size: 16),
+                            label: const Text(
+                              "Kamera",
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          )
+                        : IconButton(
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black.withValues(
+                                alpha: 0.35,
+                              ),
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(
+                              Icons.cameraswitch_outlined,
+                              size: 20,
+                            ),
+                            onPressed: _switchCamera,
+                            tooltip: "Ganti Kamera",
+                          ),
+                  ),
+
+                  if (_isProcessing && !_isLiveMode)
+                    Positioned(
+                      bottom: 14,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Text(
+                                "Mendeteksi foto...",
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ],
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            titleText,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: titleColor,
+              letterSpacing: -0.3,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitleText,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
+          ),
+
+          const SizedBox(height: 20),
+
+          SizedBox(
+            width: double.infinity,
+            height: 56,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1D61E7),
+                foregroundColor: Colors.white,
+                elevation: 6,
+                shadowColor: const Color(0xFF1D61E7).withValues(alpha: 0.4),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              onPressed: _pickFromGallery,
+              icon: const Icon(Icons.photo_library_outlined, size: 22),
+              label: const Text(
+                "Input Foto",
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // TAB 2: RIWAYAT
+  // ============================================================
+  Widget _buildRiwayatTab() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 16),
+          const Text(
+            "Riwayat",
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF111827),
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            "Catatan deteksi scan sesi ini",
+            style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
+          ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: _history.isEmpty
+                ? const Center(
+                    child: Text(
+                      "Belum ada riwayat deteksi.",
+                      style: TextStyle(color: Color(0xFF9CA3AF)),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _history.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (_, i) {
+                      final item = _history[i];
+                      final Color c = !item.faceDetected
+                          ? const Color(0xFFD97706)
+                          : (item.isLive
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFDC2626));
+                      final hh = item.time.hour.toString().padLeft(2, '0');
+                      final mm = item.time.minute.toString().padLeft(2, '0');
+                      final ss = item.time.second.toString().padLeft(2, '0');
+                      return Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFFE5E7EB)),
+                        ),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundColor: c.withValues(alpha: 0.12),
+                              child: Icon(
+                                !item.faceDetected
+                                    ? Icons.person_off_outlined
+                                    : (item.isLive
+                                          ? Icons.verified_user_outlined
+                                          : Icons.gpp_bad_outlined),
+                                color: c,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.label,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: c,
+                                      fontSize: 14.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    "Live ${item.confLive.toStringAsFixed(1)}% · Spoof ${item.confSpoof.toStringAsFixed(1)}% · ${item.source}",
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF6B7280),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              "$hh:$mm:$ss",
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF9CA3AF),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // TAB 3: PROFIL (BERSIH TANPA PENGATURAN SERVER GPU)
+  // ============================================================
+  Widget _buildProfilTab() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 16),
+          const Text(
+            "Profil",
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF111827),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 26,
+                      backgroundColor: const Color(
+                        0xFF1D61E7,
+                      ).withValues(alpha: 0.12),
+                      child: const Icon(
+                        Icons.face_retouching_natural_rounded,
+                        color: Color(0xFF1D61E7),
+                        size: 28,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Scan Face Anti-Spoofing",
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF111827),
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            "TA-TI-Kel 4 · Institut Teknologi Del",
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFF6B7280),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const Divider(height: 28),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      "Arsitektur",
+                      style: TextStyle(color: Color(0xFF6B7280)),
+                    ),
+                    Text(
+                      "Hybrid ConvNeXt + ViT + S-Adapter",
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      "Total Deteksi Sesi Ini",
+                      style: TextStyle(color: Color(0xFF6B7280)),
+                    ),
+                    Text(
+                      "${_history.length} kali",
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // BOTTOM NAVIGATION BAR
+  // ============================================================
+  Widget _buildBottomNav() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 64,
+          child: Row(
+            children: [
+              _navItem(0, Icons.home_rounded, Icons.home_outlined, "Beranda"),
+              _navItem(
+                1,
+                Icons.camera_alt_rounded,
+                Icons.camera_alt_outlined,
+                "Kamera",
+              ),
+              _navItem(
+                2,
+                Icons.history_rounded,
+                Icons.history_rounded,
+                "Riwayat",
+              ),
+              _navItem(
+                3,
+                Icons.person_rounded,
+                Icons.person_outline_rounded,
+                "Profil",
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildResultView(Map<String, dynamic> data) {
-    final String prediction = data["prediction"] ?? "";
-    final bool faceDetected = data["face_detected"] ?? (prediction != "NO_FACE");
+  Widget _navItem(int idx, IconData activeIcon, IconData icon, String label) {
+    final bool active = _currentTab == idx;
+    const activeColor = Color(0xFF1D61E7);
+    const inactiveColor = Color(0xFF6B7280);
 
-    // Jika TIDAK ADA wajah terdeteksi
-    if (!faceDetected || prediction == "NO_FACE") {
-      final double latency = (data["latency_ms"] as num?)?.toDouble() ?? 0.0;
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: Colors.amber.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.amber, width: 1.5),
+    return Expanded(
+      child: InkWell(
+        onTap: () => _onTabSelected(idx),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Container(
+              width: 44,
+              height: 3,
+              decoration: BoxDecoration(
+                color: active ? activeColor : Colors.transparent,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.person_off_rounded, color: Colors.amber, size: 28),
-                SizedBox(width: 8),
+                Icon(
+                  active ? activeIcon : icon,
+                  color: active ? activeColor : inactiveColor,
+                  size: 24,
+                ),
+                const SizedBox(height: 3),
                 Text(
-                  "TIDAK ADA WAJAH TERDETEKSI",
+                  label,
                   style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.amber,
-                    letterSpacing: 0.5,
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? activeColor : inactiveColor,
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            "Posisikan wajah Anda tepat di dalam bingkai.",
-            style: TextStyle(fontSize: 13, color: Colors.white70),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            "Waktu deteksi: ${latency.toStringAsFixed(0)} ms",
-            style: const TextStyle(fontSize: 11, color: Colors.white38),
-          ),
-        ],
-      );
-    }
-
-    final bool isLive = data["is_live"] ?? false;
-    final double confLive = (data["confidence_live"] as num?)?.toDouble() ?? 0.0;
-    final double confSpoof = (data["confidence_spoof"] as num?)?.toDouble() ?? 0.0;
-    final double latency = (data["latency_ms"] as num?)?.toDouble() ?? 0.0;
-
-    final Color badgeColor = isLive ? Colors.green : Colors.red;
-
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        // Label Status Besar
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            color: badgeColor.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: badgeColor, width: 1.5),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(isLive ? Icons.check_circle : Icons.warning_rounded, color: badgeColor, size: 28),
-              const SizedBox(width: 8),
-              Text(
-                isLive ? "WAJAH ASLI (LIVE)" : "TERDETEKSI SPOOFING!",
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: badgeColor,
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // Rincian Probabilitas & Latensi
-        Row(
-          children: [
-            if (_lastScannedImage != null)
-              Container(
-                margin: const EdgeInsets.only(right: 12),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Image.file(_lastScannedImage!, width: 42, height: 42, fit: BoxFit.cover),
-                ),
-              ),
-            Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _buildStatItem("Probabilitas Live", "${confLive.toStringAsFixed(1)}%", isLive ? Colors.greenAccent : Colors.white70),
-                  Container(width: 1, height: 30, color: Colors.white12),
-                  _buildStatItem("Probabilitas Spoof", "${confSpoof.toStringAsFixed(1)}%", !isLive ? Colors.redAccent : Colors.white70),
-                  Container(width: 1, height: 30, color: Colors.white12),
-                  _buildStatItem("Latensi GPU", "${latency.toStringAsFixed(0)} ms", Colors.blueAccent),
-                ],
-              ),
-            ),
+            const SizedBox(height: 6),
           ],
         ),
-      ],
+      ),
     );
+  }
+}
+
+// ============================================================
+// KOTAK DETEKSI WAJAH (BOUNDING BOX) MENGIKUTI MUKA
+// ============================================================
+class _FaceBoxPainter extends CustomPainter {
+  final List<double> box; // [x1, y1, x2, y2]
+  final Size imageSize;
+  final bool isLive;
+  final String label;
+  final bool mirrorX;
+
+  _FaceBoxPainter({
+    required this.box,
+    required this.imageSize,
+    required this.isLive,
+    required this.label,
+    required this.mirrorX,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (imageSize.width <= 0 || imageSize.height <= 0) return;
+
+    // Mapping koordinat piksel gambar -> BoxFit.cover pada container kamera
+    final scale = math.max(
+      size.width / imageSize.width,
+      size.height / imageSize.height,
+    );
+    final dx = (size.width - imageSize.width * scale) / 2.0;
+    final dy = (size.height - imageSize.height * scale) / 2.0;
+
+    double x1 = box[0] * scale + dx;
+    double y1 = box[1] * scale + dy;
+    double x2 = box[2] * scale + dx;
+    double y2 = box[3] * scale + dy;
+
+    if (mirrorX) {
+      final mx1 = size.width - x2;
+      final mx2 = size.width - x1;
+      x1 = mx1;
+      x2 = mx2;
+    }
+
+    final rect = Rect.fromLTRB(
+      x1.clamp(4.0, size.width - 4.0),
+      y1.clamp(4.0, size.height - 4.0),
+      x2.clamp(4.0, size.width - 4.0),
+      y2.clamp(4.0, size.height - 4.0),
+    );
+
+    final color = isLive ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
+
+    final boxPaint = Paint()
+      ..color = color
+      ..strokeWidth = 3.2
+      ..style = PaintingStyle.stroke;
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(14)),
+      boxPaint,
+    );
+
+    // Label kecil di atas kotak wajah (LIVE / SPOOF %)
+    final tp = TextPainter(
+      text: TextSpan(
+        text: " $label ",
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    final labelTop = (rect.top - tp.height - 8).clamp(6.0, size.height - 28.0);
+    final bgRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(rect.left, labelTop, tp.width + 8, tp.height + 4),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(bgRect, Paint()..color = color);
+    tp.paint(canvas, Offset(rect.left + 4, labelTop + 2));
   }
 
-  Widget _buildStatItem(String label, String value, Color color) {
-    return Column(
-      children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-        const SizedBox(height: 3),
-        Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color)),
-      ],
-    );
-  }
+  @override
+  bool shouldRepaint(covariant _FaceBoxPainter oldDelegate) =>
+      oldDelegate.box != box ||
+      oldDelegate.isLive != isLive ||
+      oldDelegate.label != label;
 }

@@ -42,8 +42,9 @@ hasil_prediksi.png
 *.log
 wandb/
 
-# Split CSV besar (otomatis dibuat ulang oleh buat_split.py di server)
+# Split CSV besar & hasil grid search
 eksperimen_split_resmi/split_*/split.csv
+eksperimen_split_resmi/hasil_grid/
 
 # Video files
 video/

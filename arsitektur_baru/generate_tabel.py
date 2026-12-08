@@ -1,4 +1,4 @@
-"""
+ """
 Pembuat tabel parameter & kompleksitas 15 model (arsitektur BARU, S-Adapter sesuai paper).
 Semua angka DIHITUNG langsung dari model (tidak ada angka yang diketik manual),
 kecuali kolom "lama" yang berasal dari tabel kompleksitas lama (arsitektur sebelum perbaikan).
