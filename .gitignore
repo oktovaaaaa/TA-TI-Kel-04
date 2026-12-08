@@ -50,6 +50,10 @@ eksperimen_split_resmi/hasil_grid/
 video/
 *.mp4
 
+# Mobile APK & Flutter build outputs
+*.apk
+mobile_app/build/
+
 # IDE files
 .vscode/
 .idea/

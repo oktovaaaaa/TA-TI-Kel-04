@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
@@ -38,7 +40,7 @@ class FaceAntiSpoofingApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const AbsensiHomeScreen(),
+      home: const FaceAntiSpoofingHomeScreen(),
     );
   }
 }
@@ -65,28 +67,42 @@ class ScanHistoryItem {
   });
 }
 
-class AbsensiHomeScreen extends StatefulWidget {
-  const AbsensiHomeScreen({super.key});
+class FaceAntiSpoofingHomeScreen extends StatefulWidget {
+  const FaceAntiSpoofingHomeScreen({super.key});
 
   @override
-  State<AbsensiHomeScreen> createState() => _AbsensiHomeScreenState();
+  State<FaceAntiSpoofingHomeScreen> createState() =>
+      _FaceAntiSpoofingHomeScreenState();
 }
 
-class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
-  static const String _serverUrl = "http://100.68.116.102:8000";
+class _FaceAntiSpoofingHomeScreenState
+    extends State<FaceAntiSpoofingHomeScreen> {
+  static const String _serverUrl =
+      "https://gnome-portraits-college-modified.trycloudflare.com";
 
   CameraController? _cameraController;
   int _selectedCameraIndex = 0;
   bool _isCameraReady = false;
-  bool _isProcessing = false;
+  bool _isStreaming = false;
+  bool _isMlKitBusy = false;
+  bool _isSendingServer = false;
   bool _isLiveMode = true;
   int _currentTab = 0; // 0: Beranda, 1: Kamera, 2: Riwayat, 3: Profil
 
+  DateTime _lastServerCall = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _fallbackTimer;
   Map<String, dynamic>? _scanResult;
-  List<double>? _faceBox; // [x1, y1, x2, y2] dalam koordinat piksel gambar
-  Size? _lastImageSize;
+  List<double>? _faceBox; // [x1, y1, x2, y2]
+  Size? _boxImageSize;
   File? _pickedImage;
-  Timer? _liveTimer;
+
+  final FaceDetector _faceDetector = FaceDetector(
+    options: FaceDetectorOptions(
+      performanceMode: FaceDetectorMode.fast,
+      enableTracking: true,
+      minFaceSize: 0.12,
+    ),
+  );
 
   final List<ScanHistoryItem> _history = [];
   final ImagePicker _picker = ImagePicker();
@@ -96,26 +112,16 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
       _selectedCameraIndex < cameras.length &&
       cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.front;
 
-  @override
-  void initState() {
-    super.initState();
-    _startLiveScanLoop();
-  }
-
-  void _startLiveScanLoop() {
-    _liveTimer?.cancel();
-    _liveTimer = Timer.periodic(const Duration(milliseconds: 800), (_) {
-      if (!mounted) return;
-      if (_currentTab == 1 && _isLiveMode && _isCameraReady && !_isProcessing) {
-        _scanFromCamera(silent: true);
-      }
-    });
-  }
-
   void _onTabSelected(int idx) {
     setState(() => _currentTab = idx);
-    if (idx == 1 && !_isCameraReady) {
-      _initCamera();
+    if (idx == 1) {
+      if (!_isCameraReady) {
+        _initCamera();
+      } else if (_isLiveMode && !_isStreaming) {
+        _startStream();
+      }
+    } else {
+      _stopStream();
     }
   }
 
@@ -142,6 +148,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
   Future<void> _startCamera(int index) async {
     if (cameras.isEmpty || index >= cameras.length) return;
 
+    await _stopStream();
     if (_cameraController != null) {
       await _cameraController!.dispose();
     }
@@ -150,7 +157,8 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
       cameras[index],
       ResolutionPreset.medium,
       enableAudio: false,
-      imageFormatGroup: ImageFormatGroup.jpeg,
+      imageFormatGroup:
+          Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888,
     );
 
     try {
@@ -160,9 +168,262 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
         _cameraController = controller;
         _isCameraReady = true;
       });
+      if (_currentTab == 1 && _isLiveMode) {
+        await _startStream();
+      }
     } catch (e) {
       debugPrint("Error saat initialize camera: $e");
       if (mounted) setState(() => _isCameraReady = false);
+    }
+  }
+
+  Future<void> _startStream() async {
+    if (_cameraController == null ||
+        !_cameraController!.value.isInitialized ||
+        _isStreaming) {
+      return;
+    }
+    _fallbackTimer?.cancel();
+    try {
+      _isStreaming = true;
+      await _cameraController!.startImageStream(_processCameraImage);
+    } catch (e) {
+      _isStreaming = false;
+      debugPrint("Stream tidak didukung kamera ini, beralih ke mode fallback: $e");
+      _startFallbackLoop();
+    }
+  }
+
+  void _startFallbackLoop() {
+    _fallbackTimer?.cancel();
+    _fallbackTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+      if (!mounted || !_isLiveMode || _currentTab != 1 || _isSendingServer) {
+        return;
+      }
+      if (_cameraController == null || !_cameraController!.value.isInitialized) {
+        return;
+      }
+      _isSendingServer = true;
+      try {
+        final XFile pic = await _cameraController!.takePicture().timeout(
+          const Duration(seconds: 4),
+        );
+        final file = File(pic.path);
+        // Cek wajah dulu di HP pakai ML Kit (fromFilePath 100% didukung semua kamera)
+        final inputImage = InputImage.fromFilePath(pic.path);
+        final faces = await _faceDetector.processImage(inputImage);
+        if (!mounted || !_isLiveMode || _currentTab != 1) return;
+
+        if (faces.isEmpty) {
+          if (_faceBox != null || _scanResult != null) {
+            setState(() {
+              _faceBox = null;
+              _scanResult = null;
+            });
+          }
+          return;
+        }
+
+        final bytes = await file.readAsBytes();
+        final decoded = await decodeImageFromList(bytes);
+        final imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
+        final face = faces.reduce((a, b) =>
+            (a.boundingBox.width * a.boundingBox.height) >=
+                    (b.boundingBox.width * b.boundingBox.height)
+                ? a
+                : b);
+        final r = face.boundingBox;
+        setState(() {
+          _faceBox = [r.left, r.top, r.right, r.bottom];
+          _boxImageSize = imgSize;
+        });
+
+        await _sendImageToServer(file, source: "Live", silent: true);
+      } catch (e) {
+        debugPrint("Fallback live error: $e");
+      } finally {
+        _isSendingServer = false;
+      }
+    });
+  }
+
+  Future<void> _stopStream() async {
+    _fallbackTimer?.cancel();
+    if (_cameraController == null || !_isStreaming) return;
+    try {
+      _isStreaming = false;
+      await _cameraController!.stopImageStream();
+    } catch (e) {
+      debugPrint("Gagal stop stream: $e");
+    }
+  }
+
+  Future<void> _processCameraImage(CameraImage image) async {
+    if (!_isLiveMode || _currentTab != 1 || _isMlKitBusy) return;
+    _isMlKitBusy = true;
+
+    try {
+      final inputImage = _cameraImageToInputImage(image);
+      if (inputImage == null) {
+        _isMlKitBusy = false;
+        return;
+      }
+
+      final faces = await _faceDetector.processImage(inputImage);
+      if (!mounted || !_isLiveMode || _currentTab != 1) {
+        _isMlKitBusy = false;
+        return;
+      }
+
+      if (faces.isEmpty) {
+        // Tidak ada wajah: hapus kotak dan jangan kirim ke server!
+        if (_faceBox != null || _scanResult != null) {
+          setState(() {
+            _faceBox = null;
+            _scanResult = null;
+          });
+        }
+      } else {
+        // Pilih wajah terbesar
+        final face = faces.reduce((a, b) =>
+            (a.boundingBox.width * a.boundingBox.height) >=
+                    (b.boundingBox.width * b.boundingBox.height)
+                ? a
+                : b);
+
+        final rect = face.boundingBox;
+        final rot = cameras[_selectedCameraIndex].sensorOrientation;
+        final bool rotated = rot == 90 || rot == 270;
+        final Size imgSize = rotated
+            ? Size(image.height.toDouble(), image.width.toDouble())
+            : Size(image.width.toDouble(), image.height.toDouble());
+
+        setState(() {
+          _faceBox = [rect.left, rect.top, rect.right, rect.bottom];
+          _boxImageSize = imgSize;
+        });
+
+        // Kirim ke server H3 setiap ~1.2 detik selama wajah terdeteksi
+        final now = DateTime.now();
+        if (!_isSendingServer &&
+            now.difference(_lastServerCall).inMilliseconds >= 1200) {
+          _lastServerCall = now;
+          _captureAndVerifyLive();
+        }
+      }
+    } catch (e) {
+      debugPrint("ML Kit error: $e");
+    } finally {
+      _isMlKitBusy = false;
+    }
+  }
+
+  InputImage? _cameraImageToInputImage(CameraImage image) {
+    if (cameras.isEmpty || _selectedCameraIndex >= cameras.length) return null;
+    final sensorOrientation = cameras[_selectedCameraIndex].sensorOrientation;
+    final rotation =
+        InputImageRotationValue.fromRawValue(sensorOrientation) ??
+            InputImageRotation.rotation0deg;
+
+    // Android: ML Kit hanya menerima NV21; konversi otomatis jika kamera mengirim YUV_420_888 (3 planes)
+    if (Platform.isAndroid) {
+      final Uint8List nv21Bytes;
+      final int bytesPerRow;
+      if (image.planes.length == 1) {
+        nv21Bytes = image.planes.first.bytes;
+        bytesPerRow = image.planes.first.bytesPerRow;
+      } else if (image.planes.length == 3) {
+        nv21Bytes = _yuv420ToNv21(image);
+        bytesPerRow = image.width;
+      } else {
+        return null;
+      }
+      return InputImage.fromBytes(
+        bytes: nv21Bytes,
+        metadata: InputImageMetadata(
+          size: Size(image.width.toDouble(), image.height.toDouble()),
+          rotation: rotation,
+          format: InputImageFormat.nv21,
+          bytesPerRow: bytesPerRow,
+        ),
+      );
+    }
+
+    final format = InputImageFormatValue.fromRawValue(image.format.raw);
+    if (format == null) return null;
+    final WriteBuffer allBytes = WriteBuffer();
+    for (final plane in image.planes) {
+      allBytes.putUint8List(plane.bytes);
+    }
+    return InputImage.fromBytes(
+      bytes: allBytes.done().buffer.asUint8List(),
+      metadata: InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: rotation,
+        format: format,
+        bytesPerRow: image.planes.first.bytesPerRow,
+      ),
+    );
+  }
+
+  Uint8List _yuv420ToNv21(CameraImage image) {
+    final int width = image.width;
+    final int height = image.height;
+    final int ySize = width * height;
+    final int uvSize = width * height ~/ 2;
+    final nv21 = Uint8List(ySize + uvSize);
+
+    final yPlane = image.planes[0];
+    final uPlane = image.planes[1];
+    final vPlane = image.planes[2];
+
+    // Salin plane Y (memperhitungkan rowStride)
+    int dst = 0;
+    for (int row = 0; row < height; row++) {
+      final int srcRow = row * yPlane.bytesPerRow;
+      nv21.setRange(dst, dst + width, yPlane.bytes, srcRow);
+      dst += width;
+    }
+
+    // Interleave V dan U menjadi format NV21 (VUVU...)
+    final int uvHeight = height ~/ 2;
+    final int uvWidth = width ~/ 2;
+    final int uPixelStride = uPlane.bytesPerPixel ?? 1;
+    final int vPixelStride = vPlane.bytesPerPixel ?? 1;
+    for (int row = 0; row < uvHeight; row++) {
+      final int uRow = row * uPlane.bytesPerRow;
+      final int vRow = row * vPlane.bytesPerRow;
+      for (int col = 0; col < uvWidth; col++) {
+        nv21[dst++] = vPlane.bytes[vRow + col * vPixelStride];
+        nv21[dst++] = uPlane.bytes[uRow + col * uPixelStride];
+      }
+    }
+    return nv21;
+  }
+
+  Future<void> _captureAndVerifyLive() async {
+    if (_isSendingServer ||
+        _cameraController == null ||
+        !_cameraController!.value.isInitialized) {
+      return;
+    }
+    _isSendingServer = true;
+    try {
+      await _stopStream();
+      final XFile pic = await _cameraController!.takePicture().timeout(
+        const Duration(seconds: 4),
+      );
+      if (mounted && _currentTab == 1 && _isLiveMode) {
+        await _startStream();
+      }
+      await _sendImageToServer(File(pic.path), source: "Live", silent: true);
+    } catch (e) {
+      debugPrint("Live verify error: $e");
+      if (mounted && _currentTab == 1 && _isLiveMode) {
+        await _startStream();
+      }
+    } finally {
+      _isSendingServer = false;
     }
   }
 
@@ -172,54 +433,32 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
       return;
     }
     _selectedCameraIndex = (_selectedCameraIndex + 1) % cameras.length;
+    setState(() {
+      _faceBox = null;
+      _scanResult = null;
+    });
     await _startCamera(_selectedCameraIndex);
   }
 
-  Future<void> _scanFromCamera({bool silent = false}) async {
-    if (_isProcessing) return;
-    if (_cameraController == null || !_cameraController!.value.isInitialized) {
-      if (!silent) {
-        _showSnackbar("Kamera belum aktif. Gunakan tombol Input Foto.");
-      }
-      return;
-    }
-
-    setState(() => _isProcessing = true);
-    try {
-      final XFile picture = await _cameraController!.takePicture().timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => throw TimeoutException("Kamera tidak merespon."),
-      );
-      await _sendImageToServer(
-        File(picture.path),
-        source: "Live",
-        silent: silent,
-      );
-    } catch (e) {
-      if (!silent) _showSnackbar("Gagal ambil frame kamera: $e");
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
-
   Future<void> _pickFromGallery() async {
-    if (_isProcessing && !_isLiveMode) return;
+    if (_isSendingServer && !_isLiveMode) return;
 
     final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
     if (image == null) return;
 
+    await _stopStream();
     final file = File(image.path);
     setState(() {
       _currentTab = 1;
       _isLiveMode = false;
       _pickedImage = file;
-      _isProcessing = true;
+      _isSendingServer = true;
       _scanResult = null;
       _faceBox = null;
     });
 
     await _sendImageToServer(file, source: "Foto", silent: false);
-    if (mounted) setState(() => _isProcessing = false);
+    if (mounted) setState(() => _isSendingServer = false);
   }
 
   void _backToLiveMode() {
@@ -229,7 +468,11 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
       _scanResult = null;
       _faceBox = null;
     });
-    if (!_isCameraReady) _initCamera();
+    if (!_isCameraReady) {
+      _initCamera();
+    } else {
+      _startStream();
+    }
   }
 
   double _toPct(dynamic v) {
@@ -243,20 +486,19 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
     bool silent = false,
   }) async {
     try {
-      // Ambil dimensi gambar asli agar kotak wajah pas dengan preview
-      final bytes = await file.readAsBytes();
-      final decoded = await decodeImageFromList(bytes);
-      final imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
+      Size? imgSize;
+      if (source == "Foto") {
+        final bytes = await file.readAsBytes();
+        final decoded = await decodeImageFromList(bytes);
+        imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
+      }
 
-      var request = http.MultipartRequest(
-        "POST",
-        Uri.parse("$_serverUrl/predict"),
-      );
+      var request =
+          http.MultipartRequest("POST", Uri.parse("$_serverUrl/predict"));
       request.files.add(await http.MultipartFile.fromPath("image", file.path));
 
-      var streamedResponse = await request.send().timeout(
-        const Duration(seconds: 10),
-      );
+      var streamedResponse =
+          await request.send().timeout(const Duration(seconds: 10));
       var response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
@@ -269,20 +511,20 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
         final double confSpoof = _toPct(data["confidence_spoof"]);
         final double latency = (data["latency_ms"] as num?)?.toDouble() ?? 0.0;
 
-        List<double>? box;
-        if (faceDetected &&
-            data["box"] is List &&
-            (data["box"] as List).length == 4) {
-          box = (data["box"] as List)
-              .map((e) => (e as num).toDouble())
-              .toList();
-        }
-
         if (mounted) {
           setState(() {
             _scanResult = data;
-            _faceBox = box;
-            _lastImageSize = imgSize;
+            // Untuk mode Foto, pakai box dari server YuNet
+            if (source == "Foto" &&
+                faceDetected &&
+                data["box"] is List &&
+                (data["box"] as List).length == 4 &&
+                imgSize != null) {
+              _faceBox = (data["box"] as List)
+                  .map((e) => (e as num).toDouble())
+                  .toList();
+              _boxImageSize = imgSize;
+            }
             if (faceDetected || source == "Foto") {
               _history.insert(
                 0,
@@ -324,8 +566,9 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
 
   @override
   void dispose() {
-    _liveTimer?.cancel();
+    _stopStream();
     _cameraController?.dispose();
+    _faceDetector.close();
     super.dispose();
   }
 
@@ -369,12 +612,11 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
           ),
           const SizedBox(height: 2),
           const Text(
-            "Sistem Scan Wajah Face Anti-Spoofing",
+            "Deteksi Keaslian Wajah (Live vs Spoof)",
             style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
           ),
           const SizedBox(height: 24),
 
-          // Kartu Utama Beranda
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(22),
@@ -397,7 +639,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  "Siap Melakukan Scan Wajah?",
+                  "Face Anti-Spoofing",
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 21,
@@ -449,10 +691,8 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                           ),
                         ),
                         onPressed: _pickFromGallery,
-                        icon: const Icon(
-                          Icons.photo_library_outlined,
-                          size: 20,
-                        ),
+                        icon:
+                            const Icon(Icons.photo_library_outlined, size: 20),
                         label: const Text(
                           "Input Foto",
                           style: TextStyle(fontWeight: FontWeight.w700),
@@ -485,7 +725,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
             ),
             child: last == null
                 ? const Text(
-                    "Belum ada riwayat scan wajah. Pilih Buka Kamera untuk memulai deteksi realtime.",
+                    "Belum ada riwayat deteksi. Pilih Buka Kamera untuk memulai deteksi realtime.",
                     style: TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
                   )
                 : Row(
@@ -532,7 +772,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
   }
 
   // ============================================================
-  // TAB 1: KAMERA (REALTIME + KOTAK WAJAH MENGIKUTI MUKA)
+  // TAB 1: KAMERA (ON-DEVICE ML KIT TRACKING + SERVER H3 VERIFY)
   // ============================================================
   Widget _buildKameraTab() {
     final data = _scanResult;
@@ -547,9 +787,13 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
 
     String titleText = "Scan Wajah Anda";
     Color titleColor = const Color(0xFF111827);
-    String subtitleText = "Pastikan wajah terlihat jelas di kamera";
+    String subtitleText = "Arahkan wajah ke kamera untuk deteksi realtime";
 
-    if (hasResult) {
+    if (_isLiveMode && _faceBox == null) {
+      titleText = "Scan Wajah Anda";
+      titleColor = const Color(0xFF111827);
+      subtitleText = "Menunggu wajah terdeteksi...";
+    } else if (hasResult) {
       if (!faceDetected || prediction == "NO_FACE") {
         titleText = "Wajah Tidak Terdeteksi";
         titleColor = const Color(0xFFD97706);
@@ -567,6 +811,15 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
       }
     }
 
+    final Color boxColor = !hasResult
+        ? const Color(0xFF1D61E7)
+        : (isLive ? const Color(0xFF22C55E) : const Color(0xFFEF4444));
+    final String boxLabel = !hasResult
+        ? "Mendeteksi..."
+        : (isLive
+            ? "LIVE ${confLive.toStringAsFixed(1)}%"
+            : "SPOOF ${confSpoof.toStringAsFixed(1)}%");
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 22),
       child: Column(
@@ -578,7 +831,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  "Scan Wajahi",
+                  "Face Anti-Spoofing",
                   style: TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w800,
@@ -588,7 +841,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                 ),
                 SizedBox(height: 2),
                 Text(
-                  "Scan wajah untuk absen masuk",
+                  "Deteksi keaslian wajah secara realtime",
                   style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
                 ),
               ],
@@ -597,7 +850,6 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
 
           const SizedBox(height: 16),
 
-          // Frame Kamera + Kotak Deteksi Wajah Mengikuti Muka
           Expanded(
             child: Container(
               width: double.infinity,
@@ -639,65 +891,54 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                       ),
                     ),
 
-                  // Kotak Mengikuti Wajah (Bounding Box) dari Server
-                  if (_faceBox != null && _lastImageSize != null)
+                  // Kotak Mengikuti Wajah Secara Realtime (ML Kit on-device)
+                  if (_faceBox != null && _boxImageSize != null)
                     IgnorePointer(
                       child: CustomPaint(
                         painter: _FaceBoxPainter(
                           box: _faceBox!,
-                          imageSize: _lastImageSize!,
-                          isLive: isLive,
-                          label: isLive
-                              ? "LIVE ${confLive.toStringAsFixed(1)}%"
-                              : "SPOOF ${confSpoof.toStringAsFixed(1)}%",
+                          imageSize: _boxImageSize!,
+                          color: boxColor,
+                          label: boxLabel,
                           mirrorX: _isLiveMode && _isFrontCamera,
                         ),
                       ),
                     ),
 
-                  // Tombol Kembali ke Kamera / Ganti Kamera di pojok kanan atas
                   Positioned(
                     top: 12,
                     right: 12,
                     child: !_isLiveMode
                         ? TextButton.icon(
                             style: TextButton.styleFrom(
-                              backgroundColor: Colors.black.withValues(
-                                alpha: 0.55,
-                              ),
+                              backgroundColor:
+                                  Colors.black.withValues(alpha: 0.55),
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
+                                  horizontal: 12, vertical: 6),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(20),
                               ),
                             ),
                             onPressed: _backToLiveMode,
                             icon: const Icon(Icons.videocam_rounded, size: 16),
-                            label: const Text(
-                              "Kamera",
-                              style: TextStyle(fontSize: 12),
-                            ),
+                            label: const Text("Kamera",
+                                style: TextStyle(fontSize: 12)),
                           )
                         : IconButton(
                             style: IconButton.styleFrom(
-                              backgroundColor: Colors.black.withValues(
-                                alpha: 0.35,
-                              ),
+                              backgroundColor:
+                                  Colors.black.withValues(alpha: 0.35),
                               foregroundColor: Colors.white,
                             ),
-                            icon: const Icon(
-                              Icons.cameraswitch_outlined,
-                              size: 20,
-                            ),
+                            icon: const Icon(Icons.cameraswitch_outlined,
+                                size: 20),
                             onPressed: _switchCamera,
                             tooltip: "Ganti Kamera",
                           ),
                   ),
 
-                  if (_isProcessing && !_isLiveMode)
+                  if (_isSendingServer && !_isLiveMode)
                     Positioned(
                       bottom: 14,
                       left: 0,
@@ -705,9 +946,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                       child: Center(
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 7,
-                          ),
+                              horizontal: 14, vertical: 7),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.55),
                             borderRadius: BorderRadius.circular(20),
@@ -724,13 +963,9 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                                 ),
                               ),
                               SizedBox(width: 8),
-                              Text(
-                                "Mendeteksi foto...",
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                ),
-                              ),
+                              Text("Mendeteksi foto...",
+                                  style: TextStyle(
+                                      color: Colors.white, fontSize: 12)),
                             ],
                           ),
                         ),
@@ -810,7 +1045,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
           ),
           const SizedBox(height: 4),
           const Text(
-            "Catatan deteksi scan sesi ini",
+            "Catatan deteksi wajah sesi ini",
             style: TextStyle(fontSize: 13.5, color: Color(0xFF6B7280)),
           ),
           const SizedBox(height: 16),
@@ -830,8 +1065,8 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                       final Color c = !item.faceDetected
                           ? const Color(0xFFD97706)
                           : (item.isLive
-                                ? const Color(0xFF16A34A)
-                                : const Color(0xFFDC2626));
+                              ? const Color(0xFF16A34A)
+                              : const Color(0xFFDC2626));
                       final hh = item.time.hour.toString().padLeft(2, '0');
                       final mm = item.time.minute.toString().padLeft(2, '0');
                       final ss = item.time.second.toString().padLeft(2, '0');
@@ -851,8 +1086,8 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                                 !item.faceDetected
                                     ? Icons.person_off_outlined
                                     : (item.isLive
-                                          ? Icons.verified_user_outlined
-                                          : Icons.gpp_bad_outlined),
+                                        ? Icons.verified_user_outlined
+                                        : Icons.gpp_bad_outlined),
                                 color: c,
                               ),
                             ),
@@ -899,7 +1134,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
   }
 
   // ============================================================
-  // TAB 3: PROFIL (BERSIH TANPA PENGATURAN SERVER GPU)
+  // TAB 3: PROFIL
   // ============================================================
   Widget _buildProfilTab() {
     return Padding(
@@ -932,9 +1167,8 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                   children: [
                     CircleAvatar(
                       radius: 26,
-                      backgroundColor: const Color(
-                        0xFF1D61E7,
-                      ).withValues(alpha: 0.12),
+                      backgroundColor:
+                          const Color(0xFF1D61E7).withValues(alpha: 0.12),
                       child: const Icon(
                         Icons.face_retouching_natural_rounded,
                         color: Color(0xFF1D61E7),
@@ -947,7 +1181,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            "Scan Face Anti-Spoofing",
+                            "Face Anti-Spoofing",
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -958,9 +1192,7 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                           Text(
                             "TA-TI-Kel 4 · Institut Teknologi Del",
                             style: TextStyle(
-                              fontSize: 13,
-                              color: Color(0xFF6B7280),
-                            ),
+                                fontSize: 13, color: Color(0xFF6B7280)),
                           ),
                         ],
                       ),
@@ -971,28 +1203,20 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
                 const Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      "Arsitektur",
-                      style: TextStyle(color: Color(0xFF6B7280)),
-                    ),
-                    Text(
-                      "Hybrid ConvNeXt + ViT + S-Adapter",
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
+                    Text("Arsitektur",
+                        style: TextStyle(color: Color(0xFF6B7280))),
+                    Text("Hybrid ConvNeXt + ViT + S-Adapter",
+                        style: TextStyle(fontWeight: FontWeight.w600)),
                   ],
                 ),
                 const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      "Total Deteksi Sesi Ini",
-                      style: TextStyle(color: Color(0xFF6B7280)),
-                    ),
-                    Text(
-                      "${_history.length} kali",
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
+                    const Text("Total Deteksi Sesi Ini",
+                        style: TextStyle(color: Color(0xFF6B7280))),
+                    Text("${_history.length} kali",
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
                   ],
                 ),
               ],
@@ -1025,24 +1249,12 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
           child: Row(
             children: [
               _navItem(0, Icons.home_rounded, Icons.home_outlined, "Beranda"),
+              _navItem(1, Icons.camera_alt_rounded, Icons.camera_alt_outlined,
+                  "Kamera"),
               _navItem(
-                1,
-                Icons.camera_alt_rounded,
-                Icons.camera_alt_outlined,
-                "Kamera",
-              ),
-              _navItem(
-                2,
-                Icons.history_rounded,
-                Icons.history_rounded,
-                "Riwayat",
-              ),
-              _navItem(
-                3,
-                Icons.person_rounded,
-                Icons.person_outline_rounded,
-                "Profil",
-              ),
+                  2, Icons.history_rounded, Icons.history_rounded, "Riwayat"),
+              _navItem(3, Icons.person_rounded, Icons.person_outline_rounded,
+                  "Profil"),
             ],
           ),
         ),
@@ -1102,14 +1314,14 @@ class _AbsensiHomeScreenState extends State<AbsensiHomeScreen> {
 class _FaceBoxPainter extends CustomPainter {
   final List<double> box; // [x1, y1, x2, y2]
   final Size imageSize;
-  final bool isLive;
+  final Color color;
   final String label;
   final bool mirrorX;
 
   _FaceBoxPainter({
     required this.box,
     required this.imageSize,
-    required this.isLive,
+    required this.color,
     required this.label,
     required this.mirrorX,
   });
@@ -1118,11 +1330,8 @@ class _FaceBoxPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (imageSize.width <= 0 || imageSize.height <= 0) return;
 
-    // Mapping koordinat piksel gambar -> BoxFit.cover pada container kamera
-    final scale = math.max(
-      size.width / imageSize.width,
-      size.height / imageSize.height,
-    );
+    final scale =
+        math.max(size.width / imageSize.width, size.height / imageSize.height);
     final dx = (size.width - imageSize.width * scale) / 2.0;
     final dy = (size.height - imageSize.height * scale) / 2.0;
 
@@ -1145,8 +1354,6 @@ class _FaceBoxPainter extends CustomPainter {
       y2.clamp(4.0, size.height - 4.0),
     );
 
-    final color = isLive ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
-
     final boxPaint = Paint()
       ..color = color
       ..strokeWidth = 3.2
@@ -1157,7 +1364,6 @@ class _FaceBoxPainter extends CustomPainter {
       boxPaint,
     );
 
-    // Label kecil di atas kotak wajah (LIVE / SPOOF %)
     final tp = TextPainter(
       text: TextSpan(
         text: " $label ",
@@ -1182,6 +1388,6 @@ class _FaceBoxPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _FaceBoxPainter oldDelegate) =>
       oldDelegate.box != box ||
-      oldDelegate.isLive != isLive ||
+      oldDelegate.color != color ||
       oldDelegate.label != label;
 }

@@ -71,72 +71,59 @@ MODEL = None
 MODEL_INFO = {}
 FACE_DETECTOR = None
 
-HAAR_CASCADES = []
+YUNET_DETECTOR = None
 
 def init_face_detector():
-    """Inisialisasi OpenCV Face Detector Cascades (Default, Alt2, Alt)."""
-    global HAAR_CASCADES
-    cascade_names = [
-        'haarcascade_frontalface_default.xml',
-        'haarcascade_frontalface_alt2.xml',
-        'haarcascade_frontalface_alt.xml',
-    ]
-    HAAR_CASCADES = []
-    for name in cascade_names:
-        try:
-            path = cv2.data.haarcascades + name
-            cas = cv2.CascadeClassifier(path)
-            if not cas.empty():
-                HAAR_CASCADES.append(cas)
-        except Exception:
-            pass
-    print(f"[Success] {len(HAAR_CASCADES)} OpenCV Face Detector Cascades siap!")
+    """Inisialisasi OpenCV YuNet Face Detector (akurasi tinggi, anti false-positive tembok/jendela)."""
+    global YUNET_DETECTOR
+    yunet_path = ROOT_DIR / "evaluation" / "face_detection_yunet_2023mar.onnx"
+    if not yunet_path.exists():
+        raise FileNotFoundError(f"Model YuNet tidak ditemukan di {yunet_path}")
+    YUNET_DETECTOR = cv2.FaceDetectorYN.create(
+        str(yunet_path), "", (320, 320), score_threshold=0.75, nms_threshold=0.3, top_k=5000
+    )
+    print(f"[Success] OpenCV YuNet Face Detector siap ({yunet_path.name}, threshold=0.75)!")
 
 def detect_and_crop_face(pil_img: Image.Image):
     """
-    Mendeteksi wajah manusia dengan dukungan multi-rotasi (0, 90, 270, 180 derajat)
-    dan histogram equalization agar tahan terhadap orientasi kamera HP, pencahayaan keras, dan kacamata.
-    Jika tidak ada wajah yang terdeteksi secara ketat, kembalikan None, None, False.
+    Mendeteksi wajah manusia menggunakan OpenCV YuNet (score >= 0.75).
+    Jika tidak ada wajah asli, kembalikan None, None, False.
     """
     img = ImageOps.exif_transpose(pil_img)
     if img.mode != "RGB":
         img = img.convert("RGB")
-        
-    rotations = [0, 90, 270, 180]
-    
-    for rot in rotations:
-        if rot == 0:
-            test_img = img
-        elif rot == 90:
-            test_img = img.rotate(270, expand=True)
-        elif rot == 270:
-            test_img = img.rotate(90, expand=True)
-        elif rot == 180:
-            test_img = img.rotate(180, expand=True)
-            
-        img_w, img_h = test_img.size
-        cv_img = cv2.cvtColor(np.array(test_img), cv2.COLOR_RGB2BGR)
-        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
-        gray_eq = cv2.equalizeHist(gray)
-        
-        for cas in HAAR_CASCADES:
-            for g in (gray, gray_eq):
-                faces = cas.detectMultiScale(g, scaleFactor=1.1, minNeighbors=3, minSize=(35, 35))
-                if len(faces) > 0:
-                    largest = max(faces, key=lambda f: f[2] * f[3])
-                    x, y, w, h = largest
-                    
-                    margin_x = int(w * 0.15)
-                    margin_y = int(h * 0.15)
-                    x1 = max(0, x - margin_x)
-                    y1 = max(0, y - margin_y)
-                    x2 = min(img_w, x + w + margin_x)
-                    y2 = min(img_h, y + h + margin_y)
-                    
-                    face_crop = test_img.crop((x1, y1, x2, y2))
-                    return face_crop, [int(x1), int(y1), int(x2), int(y2)], True
-                    
-    # Jika tidak ada wajah frontal sama sekali (misal rak buku, dinding polos, dll)
+
+    img_w, img_h = img.size
+    cv_img = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+
+    # Skala turun jika gambar sangat besar agar deteksi cepat & akurat
+    max_side = max(img_w, img_h)
+    scale = 640.0 / max_side if max_side > 640 else 1.0
+    if scale < 1.0:
+        small = cv2.resize(cv_img, (int(img_w * scale), int(img_h * scale)))
+    else:
+        small = cv_img
+    sh, sw = small.shape[:2]
+
+    YUNET_DETECTOR.setInputSize((sw, sh))
+    _, faces = YUNET_DETECTOR.detect(small)
+
+    if faces is not None and len(faces) > 0:
+        # Pilih wajah terbesar dengan skor tertinggi
+        best = max(faces, key=lambda f: f[2] * f[3])
+        x, y, w, h = best[0] / scale, best[1] / scale, best[2] / scale, best[3] / scale
+
+        margin_x = int(w * 0.15)
+        margin_y = int(h * 0.15)
+        x1 = max(0, int(x) - margin_x)
+        y1 = max(0, int(y) - margin_y)
+        x2 = min(img_w, int(x + w) + margin_x)
+        y2 = min(img_h, int(y + h) + margin_y)
+
+        if (x2 - x1) >= 24 and (y2 - y1) >= 24:
+            face_crop = img.crop((x1, y1, x2, y2))
+            return face_crop, [int(x1), int(y1), int(x2), int(y2)], True
+
     return None, None, False
 
 def load_h5_model(checkpoint_path: str):
@@ -192,7 +179,7 @@ def read_root():
         "status": "online",
         "service": "Face Anti-Spoofing AI Server",
         "model_info": MODEL_INFO,
-        "face_detector": f"{len(HAAR_CASCADES)} haar cascades"
+        "face_detector": "OpenCV YuNet (threshold=0.75)"
     }
 
 @app.get("/ping")
