@@ -60,7 +60,7 @@ def convnext_baru():
         sx += .24
 
     xe = cube(ax, sx, YC - .42, .84, 7, "#c9efbd", GREEN_D)
-    t(ax, sx + .42, YC + .8, "Peta fitur\n7×7×C₄\n= 49 token", fs=8.5, w="bold")
+    t(ax, sx + .42, YC + .75, "Feature Map\n7×7×C₄", fs=8.5, w="bold")
     arr(ax, xe + .03, YC, xe + .28, YC)
 
     # S-Adapter (versi paper)
@@ -71,14 +71,18 @@ def convnext_baru():
     dims = ["7×7×8", "7×7×8", "7×7×8", "7×7×8", "7×7×C₄", ""]
     xe, pos = chain(ax, a0 + .22, Y + .1, Hs - .2, blocks, w=.42, gap=.24, yc=YC, dims=dims,
                     dim_y=Y + Hs + .25)
-    frame(ax, a0, 1.2, xe - a0 + .2, 3.85, RED_D, "S-Adapter (grid 7×7)", lw=2.2, tfs=9.5)
+    frame(ax, a0, 1.2, xe - a0 + .2, 3.85, RED_D, "S-Adapter (7×7 Grid)", lw=2.2, tfs=9.5)
     skip(ax, a0 + .1, pos[-1][0], YC, 1.45)
     a_end = xe + .2
     arr(ax, a_end + .02, YC, a_end + .22, YC)
 
-    xe, pos2 = chain(ax, a_end + .24, Y, Hs, [(C_NORM, "LayerNorm akhir (pretrained)"),
+    xe, pos2 = chain(ax, a_end + .24, Y, Hs, [(C_NORM, "Final LayerNorm (Pretrained)"),
                                               (C_LIN, "Flatten + Linear C₄→d"),
                                               (C_NORM, "LayerNorm")], w=.42, gap=.24, yc=YC)
+    # Frame biru tipis membungkus blok Flatten + Linear C4->d & LayerNorm (Tokenization)
+    tok_x0 = pos2[1][0] - .30
+    tok_w = (pos2[2][0] + .30) - tok_x0
+    frame(ax, tok_x0, 1.2, tok_w, 3.85, BLUE_D, "Tokenization", lw=1.6, tfs=8.5)
     arr(ax, xe + .02, YC, xe + .2, YC)
     tx = xe + .22
     xe = vstack(ax, tx, YC, 6, C_TOK_C, s=.18)
@@ -87,36 +91,66 @@ def convnext_baru():
     to_box(ax, xe + .22, YC, 2.4, "#f1e4fb", "Fusion")
 
     # ───── baris 2 ─────
-    panel(ax, 0.2, 5.55, 11.5, 4.25, "#fafdf9", GREEN_D, "ConvNeXt Block")
+    panel(ax, 0.2, 5.55, 9.50, 4.25, "#fafdf9", GREEN_D, "ConvNeXt Block")
     Y2, H2 = 6.55, 2.3
     YC2 = Y2 + H2 / 2
-    t(ax, .75, YC2, "$x$\nH×W×C", fs=10)
-    arr(ax, 1.15, YC2, 1.55, YC2)
+    t(ax, .70, YC2, "$x$\nH×W×C", fs=10)
+    arr(ax, 1.10, YC2, 1.44, YC2)
     blocks = [(C_CONV, "Depthwise Conv 7×7"), (C_NORM, "LayerNorm"), (C_LIN, "Conv 1×1 (C→4C)"),
               (C_ACT, "GELU"), (C_LIN, "Conv 1×1 (4C→C)"), (C_DOWN, "Layer Scale γ"),
               (C_NORM, "Drop Path"), ("+", None)]
     dims = ["H×W×C", "", "H×W×4C", "", "H×W×C", "", "", ""]
-    xe, pos = chain(ax, 1.6, Y2, H2, blocks, w=.5, gap=.55, dims=dims, dim_y=Y2 + H2 + .3)
-    skip(ax, 1.35, pos[-1][0], YC2, 6.2)
-    arr(ax, xe + .02, YC2, xe + .5, YC2)
-    t(ax, xe + .95, YC2, "$y$\nH×W×C", fs=10)
-    ln(ax, [blk["Stage 1"], 5.95], [5.05, 5.55], c=GREEN_D, lw=1.1, ls=(0, (3, 3)))
+    xe, pos = chain(ax, 1.48, Y2, H2, blocks, w=.50, gap=.44, dims=dims, dim_y=Y2 + H2 + .3)
+    skip(ax, 1.28, pos[-1][0], YC2, 6.2)
+    arr(ax, xe + .02, YC2, xe + .40, YC2)
+    t(ax, xe + .82, YC2, "$y$\nH×W×C", fs=10)
+    arr(ax, blk["Stage 1"], 5.05, blk["Stage 1"], 5.53, c=GREEN_D, lw=1.3, ms=10, ls=(0, (3, 3)))
 
-    panel(ax, 11.95, 5.55, 3.75, 4.25, "#fffdf3", "#b08a00", "Downsampling")
-    t(ax, 12.5, YC2, "H×W×C", fs=9)
-    arr(ax, 12.85, YC2, 13.05, YC2, ms=10)
-    xe, _ = chain(ax, 13.1, Y2, H2, [(C_NORM, "LayerNorm"), (C_DOWN, "Conv 2×2, s=2")], w=.5, gap=.4)
+    panel(ax, 9.92, 5.55, 3.63, 4.25, "#fffdf3", "#b08a00", "Downsampling")
+    t(ax, 10.45, YC2, "H×W×C", fs=9.2)
+    arr(ax, 10.85, YC2, 11.05, YC2, ms=10)
+    xe, _ = chain(ax, 11.10, Y2, H2, [(C_NORM, "LayerNorm"), (C_DOWN, "Conv 2×2, s=2")], w=.48, gap=.34)
     arr(ax, xe + .02, YC2, xe + .22, YC2, ms=10)
-    t(ax, xe + .27, YC2 - .3, "H/2×W/2", fs=9, ha="left")
-    t(ax, xe + .27, YC2 + .05, "×2C", fs=9, ha="left")
+    t(ax, xe + .27, YC2 - .22, "H/2×W/2", fs=9.2, ha="left")
+    t(ax, xe + .27, YC2 + .14, "×2C", fs=9.2, ha="left")
 
-    panel(ax, 15.95, 5.55, 3.85, 4.25, "#ffffff", "#444444", "Keterangan")
-    legend(ax, 16.25, 6.25, [
-        (C_CONV, "Konvolusi ConvNeXt", "box"), (C_LIN, "Linear / proyeksi", "box"),
-        (C_ADP, "Conv central-difference", "box"), (C_HIST, "Histogram statistik", "box"),
-        (C_NORM, "Normalisasi", "box"),
-        (GREEN_D, "Dibekukan (frozen)", "line"), (ORANGE_D, "Dilatih (stage 4)", "line"),
-        (RED_D, "S-Adapter (dilatih)", "line"), (None, "Residual add", "plus")], step=.38)
+    # Panel besar: Feature Map -> Token (Tokenization)
+    panel(ax, 13.77, 5.55, 6.03, 4.25, "#f4f9ff", BLUE_D, "Tokenization (Feature Map → Token)")
+    fx0 = 14.08
+    gs = 1.12
+    fxe = cube(ax, fx0, YC2 - gs / 2, gs, 7, "#c9efbd", GREEN_D)
+    cell = gs / 7
+    t(ax, fx0 + cell * .5, YC2 - gs / 2 + cell * .5, "1", fs=6.8, w="bold", c=GREEN_D)
+    t(ax, fx0 + cell * 1.5, YC2 - gs / 2 + cell * .5, "2", fs=6.8, w="bold", c=GREEN_D)
+    t(ax, fx0 + cell * 6.5, YC2 - gs / 2 + cell * 6.5, "49", fs=6.3, w="bold", c=GREEN_D)
+    t(ax, fx0 + gs / 2, YC2 + .95, "Feature Map\n7×7×C₄", fs=9.0, w="bold")
+
+    # Panah Flatten
+    arr(ax, fxe + .08, YC2, fxe + .88, YC2, ms=11)
+    t(ax, fxe + .48, YC2 - .30, "Flatten", fs=8.8, w="bold", c=BLUE_D)
+    t(ax, fxe + .48, YC2 + .28, "7×7 → 49", fs=8.0, c=MUTED, st="italic")
+
+    # Deretan 49 token hasil Flatten (49 x C4)
+    tx1 = fxe + .98
+    tx1e = vstack(ax, tx1, YC2, 4, C_TOK_C, s=.24, g=.06)
+    t(ax, tx1 + .12, YC2 + 1.12, "49×C₄", fs=9.0, w="bold")
+
+    # Panah -> Linear C4->d -> LayerNorm
+    arr(ax, tx1e + .08, YC2, tx1e + .38, YC2, ms=10)
+    pxe, _ = chain(ax, tx1e + .42, Y2 + .08, H2 - .16,
+                   [(C_LIN, "Linear C₄→d"), (C_NORM, "LayerNorm")], w=.48, gap=.32, yc=YC2)
+
+    # Panah -> Token akhir Tc (49 x d)
+    arr(ax, pxe + .08, YC2, pxe + .38, YC2, ms=10)
+    tx2 = pxe + .42
+    vstack(ax, tx2, YC2, 4, C_TOK_C, s=.24, g=.06)
+    t(ax, tx2 + .12, YC2 + 1.12, "$T_c$\n49×d", fs=9.4, w="bold", c=BLUE_D)
+
+    t(ax, 16.78, 9.48, "1 spatial cell = 1 token; linear projection aligns dim to ViT (d)",
+      fs=8.3, c=MUTED, st="italic")
+    # Panah putus-putus lurus dari pusat tepi bawah frame Tokenization ke panel detail
+    tok_cx = tok_x0 + tok_w / 2
+    arr(ax, tok_cx, 5.05, tok_cx, 5.53, c=BLUE_D, lw=1.3, ms=10, ls=(0, (3, 3)))
     save(fig, "10_ConvNeXt_Branch_General_2D.png")
 
 
