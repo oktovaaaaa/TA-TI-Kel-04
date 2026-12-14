@@ -197,12 +197,18 @@ class _FaceAntiSpoofingHomeScreenState
       await _cameraController!.startImageStream(_processCameraImage);
     } catch (e) {
       _isStreaming = false;
-      debugPrint("Stream tidak didukung kamera ini, re-init preview & pakai fallback ML Kit: $e");
+      debugPrint(
+        "Stream tidak didukung kamera ini, re-init preview & pakai fallback ML Kit: $e",
+      );
       // CameraX unbind preview saat startImageStream gagal di emulator -> re-init tanpa stream
       try {
         final cam = cameras[_selectedCameraIndex];
         await _cameraController?.dispose();
-        final fresh = CameraController(cam, ResolutionPreset.medium, enableAudio: false);
+        final fresh = CameraController(
+          cam,
+          ResolutionPreset.medium,
+          enableAudio: false,
+        );
         await fresh.initialize();
         if (mounted) {
           setState(() {
@@ -219,11 +225,14 @@ class _FaceAntiSpoofingHomeScreenState
 
   void _startFallbackLoop() {
     _fallbackTimer?.cancel();
-    _fallbackTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+    _fallbackTimer = Timer.periodic(const Duration(milliseconds: 900), (
+      _,
+    ) async {
       if (!mounted || !_isLiveMode || _currentTab != 1 || _isSendingServer) {
         return;
       }
-      if (_cameraController == null || !_cameraController!.value.isInitialized) {
+      if (_cameraController == null ||
+          !_cameraController!.value.isInitialized) {
         return;
       }
       _isSendingServer = true;
@@ -249,12 +258,17 @@ class _FaceAntiSpoofingHomeScreenState
 
         final bytes = await file.readAsBytes();
         final decoded = await decodeImageFromList(bytes);
-        final imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
-        final face = faces.reduce((a, b) =>
-            (a.boundingBox.width * a.boundingBox.height) >=
-                    (b.boundingBox.width * b.boundingBox.height)
-                ? a
-                : b);
+        final imgSize = Size(
+          decoded.width.toDouble(),
+          decoded.height.toDouble(),
+        );
+        final face = faces.reduce(
+          (a, b) =>
+              (a.boundingBox.width * a.boundingBox.height) >=
+                  (b.boundingBox.width * b.boundingBox.height)
+              ? a
+              : b,
+        );
         final r = face.boundingBox;
         setState(() {
           _faceBox = [r.left, r.top, r.right, r.bottom];
@@ -308,11 +322,13 @@ class _FaceAntiSpoofingHomeScreenState
         }
       } else {
         // Pilih wajah terbesar
-        final face = faces.reduce((a, b) =>
-            (a.boundingBox.width * a.boundingBox.height) >=
-                    (b.boundingBox.width * b.boundingBox.height)
-                ? a
-                : b);
+        final face = faces.reduce(
+          (a, b) =>
+              (a.boundingBox.width * a.boundingBox.height) >=
+                  (b.boundingBox.width * b.boundingBox.height)
+              ? a
+              : b,
+        );
 
         final rect = face.boundingBox;
         final rot = cameras[_selectedCameraIndex].sensorOrientation;
@@ -346,7 +362,7 @@ class _FaceAntiSpoofingHomeScreenState
     final sensorOrientation = cameras[_selectedCameraIndex].sensorOrientation;
     final rotation =
         InputImageRotationValue.fromRawValue(sensorOrientation) ??
-            InputImageRotation.rotation0deg;
+        InputImageRotation.rotation0deg;
 
     // Android: ML Kit hanya menerima NV21; konversi otomatis jika kamera mengirim YUV_420_888 (3 planes)
     if (Platform.isAndroid) {
@@ -516,12 +532,15 @@ class _FaceAntiSpoofingHomeScreenState
         imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
       }
 
-      var request =
-          http.MultipartRequest("POST", Uri.parse("$_serverUrl/predict"));
+      var request = http.MultipartRequest(
+        "POST",
+        Uri.parse("$_serverUrl/predict"),
+      );
       request.files.add(await http.MultipartFile.fromPath("image", file.path));
 
-      var streamedResponse =
-          await request.send().timeout(const Duration(seconds: 10));
+      var streamedResponse = await request.send().timeout(
+        const Duration(seconds: 10),
+      );
       var response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
@@ -714,8 +733,10 @@ class _FaceAntiSpoofingHomeScreenState
                           ),
                         ),
                         onPressed: _pickFromGallery,
-                        icon:
-                            const Icon(Icons.photo_library_outlined, size: 20),
+                        icon: const Icon(
+                          Icons.photo_library_outlined,
+                          size: 20,
+                        ),
                         label: const Text(
                           "Input Foto",
                           style: TextStyle(fontWeight: FontWeight.w700),
@@ -840,8 +861,8 @@ class _FaceAntiSpoofingHomeScreenState
     final String boxLabel = !hasResult
         ? "Mendeteksi..."
         : (isLive
-            ? "LIVE ${confLive.toStringAsFixed(1)}%"
-            : "SPOOF ${confSpoof.toStringAsFixed(1)}%");
+              ? "LIVE ${confLive.toStringAsFixed(1)}%"
+              : "SPOOF ${confSpoof.toStringAsFixed(1)}%");
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 22),
@@ -934,28 +955,36 @@ class _FaceAntiSpoofingHomeScreenState
                     child: !_isLiveMode
                         ? TextButton.icon(
                             style: TextButton.styleFrom(
-                              backgroundColor:
-                                  Colors.black.withValues(alpha: 0.55),
+                              backgroundColor: Colors.black.withValues(
+                                alpha: 0.55,
+                              ),
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 6),
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(20),
                               ),
                             ),
                             onPressed: _backToLiveMode,
                             icon: const Icon(Icons.videocam_rounded, size: 16),
-                            label: const Text("Kamera",
-                                style: TextStyle(fontSize: 12)),
+                            label: const Text(
+                              "Kamera",
+                              style: TextStyle(fontSize: 12),
+                            ),
                           )
                         : IconButton(
                             style: IconButton.styleFrom(
-                              backgroundColor:
-                                  Colors.black.withValues(alpha: 0.35),
+                              backgroundColor: Colors.black.withValues(
+                                alpha: 0.35,
+                              ),
                               foregroundColor: Colors.white,
                             ),
-                            icon: const Icon(Icons.cameraswitch_outlined,
-                                size: 20),
+                            icon: const Icon(
+                              Icons.cameraswitch_outlined,
+                              size: 20,
+                            ),
                             onPressed: _switchCamera,
                             tooltip: "Ganti Kamera",
                           ),
@@ -969,7 +998,9 @@ class _FaceAntiSpoofingHomeScreenState
                       child: Center(
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 7),
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.55),
                             borderRadius: BorderRadius.circular(20),
@@ -986,9 +1017,13 @@ class _FaceAntiSpoofingHomeScreenState
                                 ),
                               ),
                               SizedBox(width: 8),
-                              Text("Mendeteksi foto...",
-                                  style: TextStyle(
-                                      color: Colors.white, fontSize: 12)),
+                              Text(
+                                "Mendeteksi foto...",
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -1082,14 +1117,14 @@ class _FaceAntiSpoofingHomeScreenState
                   )
                 : ListView.separated(
                     itemCount: _history.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (_, i) {
                       final item = _history[i];
                       final Color c = !item.faceDetected
                           ? const Color(0xFFD97706)
                           : (item.isLive
-                              ? const Color(0xFF16A34A)
-                              : const Color(0xFFDC2626));
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFDC2626));
                       final hh = item.time.hour.toString().padLeft(2, '0');
                       final mm = item.time.minute.toString().padLeft(2, '0');
                       final ss = item.time.second.toString().padLeft(2, '0');
@@ -1109,8 +1144,8 @@ class _FaceAntiSpoofingHomeScreenState
                                 !item.faceDetected
                                     ? Icons.person_off_outlined
                                     : (item.isLive
-                                        ? Icons.verified_user_outlined
-                                        : Icons.gpp_bad_outlined),
+                                          ? Icons.verified_user_outlined
+                                          : Icons.gpp_bad_outlined),
                                 color: c,
                               ),
                             ),
@@ -1190,8 +1225,9 @@ class _FaceAntiSpoofingHomeScreenState
                   children: [
                     CircleAvatar(
                       radius: 26,
-                      backgroundColor:
-                          const Color(0xFF1D61E7).withValues(alpha: 0.12),
+                      backgroundColor: const Color(
+                        0xFF1D61E7,
+                      ).withValues(alpha: 0.12),
                       child: const Icon(
                         Icons.face_retouching_natural_rounded,
                         color: Color(0xFF1D61E7),
@@ -1215,7 +1251,9 @@ class _FaceAntiSpoofingHomeScreenState
                           Text(
                             "TA-TI-Kel 4 · Institut Teknologi Del",
                             style: TextStyle(
-                                fontSize: 13, color: Color(0xFF6B7280)),
+                              fontSize: 13,
+                              color: Color(0xFF6B7280),
+                            ),
                           ),
                         ],
                       ),
@@ -1226,20 +1264,28 @@ class _FaceAntiSpoofingHomeScreenState
                 const Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text("Arsitektur",
-                        style: TextStyle(color: Color(0xFF6B7280))),
-                    Text("Hybrid ConvNeXt + ViT + S-Adapter",
-                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    Text(
+                      "Arsitektur",
+                      style: TextStyle(color: Color(0xFF6B7280)),
+                    ),
+                    Text(
+                      "Hybrid ConvNeXt + ViT + S-Adapter",
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text("Total Deteksi Sesi Ini",
-                        style: TextStyle(color: Color(0xFF6B7280))),
-                    Text("${_history.length} kali",
-                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    const Text(
+                      "Total Deteksi Sesi Ini",
+                      style: TextStyle(color: Color(0xFF6B7280)),
+                    ),
+                    Text(
+                      "${_history.length} kali",
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ],
                 ),
               ],
@@ -1272,12 +1318,24 @@ class _FaceAntiSpoofingHomeScreenState
           child: Row(
             children: [
               _navItem(0, Icons.home_rounded, Icons.home_outlined, "Beranda"),
-              _navItem(1, Icons.camera_alt_rounded, Icons.camera_alt_outlined,
-                  "Kamera"),
               _navItem(
-                  2, Icons.history_rounded, Icons.history_rounded, "Riwayat"),
-              _navItem(3, Icons.person_rounded, Icons.person_outline_rounded,
-                  "Profil"),
+                1,
+                Icons.camera_alt_rounded,
+                Icons.camera_alt_outlined,
+                "Kamera",
+              ),
+              _navItem(
+                2,
+                Icons.history_rounded,
+                Icons.history_rounded,
+                "Riwayat",
+              ),
+              _navItem(
+                3,
+                Icons.person_rounded,
+                Icons.person_outline_rounded,
+                "Profil",
+              ),
             ],
           ),
         ),
@@ -1353,8 +1411,10 @@ class _FaceBoxPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (imageSize.width <= 0 || imageSize.height <= 0) return;
 
-    final scale =
-        math.max(size.width / imageSize.width, size.height / imageSize.height);
+    final scale = math.max(
+      size.width / imageSize.width,
+      size.height / imageSize.height,
+    );
     final dx = (size.width - imageSize.width * scale) / 2.0;
     final dy = (size.height - imageSize.height * scale) / 2.0;
 
