@@ -63,7 +63,7 @@ class ConvNeXtTokenBranch(nn.Module):
         self.final_norm = base.head.norm          # LayerNorm akhir ConvNeXt (norm_pre di timm = Identity)
         self.out_channels = base.num_features     # 768 (Tiny/Small) atau 1024 (Base)
 
-        if freeze_backbone:
+        if freeze_backbone:  # stage 1 - 3 di freeze
             for p in base.parameters():
                 p.requires_grad = False
             for p in self.stages[-1].parameters():   # stage 4 dilatih

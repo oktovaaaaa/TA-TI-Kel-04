@@ -12,16 +12,16 @@ Mode:
   --mode fullft    : opsional, tidak dipakai untuk 15 model
 
 Yang dicatat SETIAP EPOCH (training_history.csv / .json):
-  - waktu train, validation, test (detik) + throughput (citra/detik) + total waktu epoch
+  - waktu train & validation (detik) + throughput (citra/detik) + total waktu epoch
   - learning rate tiap kelompok parameter
-  - metrik lengkap train / val / test: loss, accuracy, balanced accuracy, precision,
+  - metrik lengkap train / val: loss, accuracy, balanced accuracy, precision,
     recall, F1 (live, spoof, macro), APCER, BPCER, HTER, AUC, EER, TP/TN/FP/FN
-  - skor komposit, status checkpoint terbaik, penghitung early stopping, memori GPU puncak
+  - status checkpoint terbaik (val_hter terendah), penghitung early stopping, memori GPU puncak
 
 Catatan metodologi:
-  Test set dievaluasi tiap epoch HANYA untuk analisis (kurva). Pemilihan checkpoint
-  terbaik dan early stopping memakai VALIDATION saja. Hasil akhir yang dilaporkan
-  adalah test set pada checkpoint terbaik (final_summary.json).
+  Setiap epoch hanya menjalankan TRAINING dan VALIDATION. Pemilihan checkpoint
+  terbaik dan early stopping memakai val_hter terendah (VALIDATION saja). Test set
+  hanya dievaluasi SEKALI di akhir menggunakan checkpoint terbaik (final_summary.json).
 
 Contoh:
   python eksperimen_split_resmi/train.py --model hybrid   --mode freeze
@@ -94,35 +94,31 @@ def fmt_waktu(detik):
     return f"{detik // 3600:02d}:{(detik % 3600) // 60:02d}:{detik % 60:02d}"
 
 
-# [1] EARLY STOPPING (berdasarkan VALIDATION saja, tidak menyentuh data Test):
-# Memilih epoch terbaik & menghentikan training jika skor tidak membaik selama `patience` (5) epoch.
+# [1] EARLY STOPPING (berdasarkan val_hter terendah pada VALIDATION saja, tidak menyentuh data Test):
+# Memilih epoch dengan HTER validation terendah & menghentikan training jika HTER tidak turun selama `patience` (5) epoch.
 class EarlyStopping:
-    """Skor komposit = AUC + Accuracy - HTER - Loss (SAMA dengan 15 model lama)."""
+    """Memilih checkpoint terbaik & early stopping berdasarkan HTER validation terendah."""
 
     def __init__(self, patience=5, min_delta=0.0005):
         self.patience, self.min_delta = patience, min_delta
         self.counter = 0
-        self.best_score = -float("inf")
-        self.best_ckpt_score = -float("inf")
+        self.best_hter = float("inf")
+        self.best_ckpt_hter = float("inf")
         self.best_epoch = 0
         self.early_stop = False
 
-    @staticmethod
-    def skor(m):
-        return m["auc"] + m["accuracy"] - m["hter"] - m["loss"]
-
     def check(self, m, epoch):
-        s = self.skor(m)
-        is_best = s > self.best_ckpt_score
+        hter = m["hter"]
+        is_best = hter < self.best_ckpt_hter
         if is_best:
-            self.best_ckpt_score, self.best_epoch = s, epoch
+            self.best_ckpt_hter, self.best_epoch = hter, epoch
         if self.patience > 0:
-            if s > self.best_score + self.min_delta:
-                self.best_score, self.counter = s, 0
+            if hter < self.best_hter - self.min_delta:
+                self.best_hter, self.counter = hter, 0
             else:
                 self.counter += 1
                 self.early_stop = self.counter >= self.patience
-        return is_best, s
+        return is_best, hter
 
     def state_dict(self):
         return dict(self.__dict__)
@@ -211,7 +207,6 @@ def main():
     p.add_argument("--min_delta", type=float, default=0.0005)
     p.add_argument("--workers", type=int, default=8 if os.name != "nt" else 0)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--no_test_each_epoch", action="store_true", help="Lewati evaluasi test tiap epoch")
     p.add_argument("--no_pretrained", action="store_true", help="Hanya untuk uji cepat tanpa internet")
     p.add_argument("--max_per_split", type=int, default=0, help="Uji cepat: batasi jumlah citra per bagian")
     p.add_argument("--resume", action="store_true", help="Lanjutkan dari last_checkpoint.pth")
@@ -304,7 +299,7 @@ def main():
             "scheduler": f"CosineAnnealingLR(T_max={args.epochs}, eta_min=1e-6)",
             "loss": "FocalLoss(gamma=2.0, alpha=0.25)", "grad_clip": 1.0,
             "sampler": "WeightedRandomSampler (seimbang live/spoof)",
-            "img_size": 224, "early_stopping_metric": "AUC + Accuracy - HTER - Loss (validation)",
+            "img_size": 224, "early_stopping_metric": "HTER terendah (validation)",
         },
         "device": str(device),
         "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
@@ -339,28 +334,22 @@ def main():
         m_tr, *_ = jalankan_epoch(model, loader["train"], criterion, device, amp_dtype,
                                   optimizer=optimizer, desc=f"Epoch {epoch} train")
         m_va, *_ = jalankan_epoch(model, loader["val"], criterion, device, amp_dtype, desc=f"Epoch {epoch} val")
-        m_te = None
-        if not args.no_test_each_epoch:
-            m_te, *_ = jalankan_epoch(model, loader["test"], criterion, device, amp_dtype,
-                                      desc=f"Epoch {epoch} test")
         scheduler.step()
 
-        is_best, skor = es.check(m_va, epoch)
+        is_best, val_hter = es.check(m_va, epoch)
         if is_best:
             torch.save({"epoch": epoch, "model": model.state_dict(), "val_metrics": m_va,
-                        "composite_score": skor, "config": config}, best_ckpt)
+                        "best_val_hter": val_hter, "config": config}, best_ckpt)
 
         durasi_epoch = time.time() - t_epoch
         rec = {"epoch": epoch, "epoch_time_sec": round(durasi_epoch, 2)}
         for k, v in lr_now.items():
             rec[f"lr_{k}"] = v
-        for nama, m in [("train", m_tr), ("val", m_va), ("test", m_te)]:
-            if m is None:
-                continue
+        for nama, m in [("train", m_tr), ("val", m_va)]:
             for k, v in m.items():
                 rec[f"{nama}_{k}"] = round(v, 6) if isinstance(v, float) else v
         rec.update({
-            "composite_score": round(skor, 6), "is_best": int(is_best),
+            "best_val_hter_so_far": round(es.best_ckpt_hter, 6), "is_best": int(is_best),
             "best_epoch_so_far": es.best_epoch, "early_stop_counter": es.counter,
             "gpu_peak_mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if device.type == "cuda" else None,
         })
@@ -376,13 +365,11 @@ def main():
                     "history": history, "total_waktu": total_waktu}, last_ckpt)
 
         sisa = (args.epochs - epoch) * (total_waktu / max(epoch - start_epoch + 1, 1))
-        teks_test = (f" | TEST acc {m_te['accuracy'] * 100:.2f}% auc {m_te['auc']:.4f} "
-                     f"hter {m_te['hter'] * 100:.2f}% ({m_te['time_sec']:.0f}s)") if m_te else ""
         print(f"Epoch {epoch:02d}/{args.epochs} [{fmt_waktu(durasi_epoch)}] "
               f"TRAIN loss {m_tr['loss']:.4f} acc {m_tr['accuracy'] * 100:.2f}% ({m_tr['time_sec']:.0f}s) | "
               f"VAL loss {m_va['loss']:.4f} acc {m_va['accuracy'] * 100:.2f}% auc {m_va['auc']:.4f} "
-              f"hter {m_va['hter'] * 100:.2f}% ({m_va['time_sec']:.0f}s){teks_test} | "
-              f"skor {skor:.4f}{' *BEST*' if is_best else ''} | ES {es.counter}/{args.patience} | "
+              f"hter {m_va['hter'] * 100:.2f}% ({m_va['time_sec']:.0f}s) | "
+              f"best_hter {es.best_ckpt_hter * 100:.2f}%{' *BEST*' if is_best else ''} | ES {es.counter}/{args.patience} | "
               f"estimasi sisa maks {fmt_waktu(sisa)}")
 
         if es.early_stop:
@@ -392,7 +379,7 @@ def main():
     total_training = total_waktu_sebelumnya + (time.time() - t_mulai)
 
     # [4] EVALUASI AKHIR RESMI: memuat ulang bobot terbaik (best_checkpoint.pth) pilihan Validation,
-    # lalu menghitung metrik resmi pada Val & Test serta menyimpan predictions_*.csv, grafik PNG, dan final_summary.json.
+    # lalu menghitung metrik resmi pada Val & Test serta menyimpan predictions_*.csv, 
     print("\n" + "=" * 80)
     print(f"EVALUASI AKHIR memakai checkpoint terbaik (epoch {es.best_epoch})")
     print("=" * 80)
@@ -430,13 +417,12 @@ def main():
             "total_training_detik": round(total_training, 1),
             "rata2_train_per_epoch_detik": round(hist_df["train_time_sec"].mean(), 1),
             "rata2_val_per_epoch_detik": round(hist_df["val_time_sec"].mean(), 1),
-            "rata2_test_per_epoch_detik": round(hist_df["test_time_sec"].mean(), 1) if "test_time_sec" in hist_df else None,
             "rata2_total_per_epoch_detik": round(hist_df["epoch_time_sec"].mean(), 1),
         },
         "hasil_validation_epoch_terbaik": hasil_akhir["val"],
         "hasil_test_epoch_terbaik": hasil_akhir["test"],
         "citra_gagal_dibaca": int(gagal),
-        "catatan": "Checkpoint terbaik dipilih berdasarkan VALIDATION. Hasil test di atas adalah hasil resmi.",
+        "catatan": "Checkpoint terbaik dipilih berdasarkan val_hter terendah (VALIDATION). Hasil test di atas adalah hasil resmi.",
     }
     with open(out_dir / "final_summary.json", "w", encoding="utf-8") as f:
         json.dump(ringkasan, f, indent=4)

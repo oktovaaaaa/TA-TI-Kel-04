@@ -322,12 +322,12 @@ def plot_history(hist: pd.DataFrame, judul: str, path: Path):
     e = hist["epoch"]
     fig, axes = plt.subplots(2, 3, figsize=(18, 9))
     panel = [
-        ("Loss", ["train_loss", "val_loss", "test_loss"]),
-        ("Accuracy", ["train_accuracy", "val_accuracy", "test_accuracy"]),
-        ("AUC", ["train_auc", "val_auc", "test_auc"]),
-        ("HTER", ["train_hter", "val_hter", "test_hter"]),
+        ("Loss", ["train_loss", "val_loss"]),
+        ("Accuracy", ["train_accuracy", "val_accuracy"]),
+        ("AUC", ["train_auc", "val_auc"]),
+        ("HTER", ["train_hter", "val_hter"]),
+        ("APCER & BPCER (train)", ["train_apcer", "train_bpcer"]),
         ("APCER & BPCER (val)", ["val_apcer", "val_bpcer"]),
-        ("APCER & BPCER (test)", ["test_apcer", "test_bpcer"]),
     ]
     for ax, (t, cols) in zip(axes.flat, panel):
         for c in cols:

@@ -151,30 +151,38 @@ class _FaceAntiSpoofingHomeScreenState
     await _stopStream();
     if (_cameraController != null) {
       await _cameraController!.dispose();
+      _cameraController = null;
     }
 
-    final controller = CameraController(
-      cameras[index],
-      ResolutionPreset.medium,
-      enableAudio: false,
-      imageFormatGroup:
-          Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888,
-    );
-
-    try {
-      await controller.initialize();
-      if (!mounted) return;
-      setState(() {
-        _cameraController = controller;
-        _isCameraReady = true;
-      });
-      if (_currentTab == 1 && _isLiveMode) {
-        await _startStream();
+    // Coba ResolutionPreset.medium lalu fallback ke low (tanpa memaksa nv21
+    // karena _yuv420ToNv21() sudah mengonversi YUV_420_888 -> NV21 otomatis
+    // dan webcam emulator menolak format nv21 langsung di CameraX).
+    for (final preset in [ResolutionPreset.medium, ResolutionPreset.low]) {
+      final controller = CameraController(
+        cameras[index],
+        preset,
+        enableAudio: false,
+      );
+      try {
+        await controller.initialize();
+        if (!mounted) {
+          await controller.dispose();
+          return;
+        }
+        setState(() {
+          _cameraController = controller;
+          _isCameraReady = true;
+        });
+        if (_currentTab == 1 && _isLiveMode) {
+          await _startStream();
+        }
+        return;
+      } catch (e) {
+        debugPrint("Error initialize camera ($preset): $e");
+        await controller.dispose();
       }
-    } catch (e) {
-      debugPrint("Error saat initialize camera: $e");
-      if (mounted) setState(() => _isCameraReady = false);
     }
+    if (mounted) setState(() => _isCameraReady = false);
   }
 
   Future<void> _startStream() async {
@@ -189,7 +197,22 @@ class _FaceAntiSpoofingHomeScreenState
       await _cameraController!.startImageStream(_processCameraImage);
     } catch (e) {
       _isStreaming = false;
-      debugPrint("Stream tidak didukung kamera ini, beralih ke mode fallback: $e");
+      debugPrint("Stream tidak didukung kamera ini, re-init preview & pakai fallback ML Kit: $e");
+      // CameraX unbind preview saat startImageStream gagal di emulator -> re-init tanpa stream
+      try {
+        final cam = cameras[_selectedCameraIndex];
+        await _cameraController?.dispose();
+        final fresh = CameraController(cam, ResolutionPreset.medium, enableAudio: false);
+        await fresh.initialize();
+        if (mounted) {
+          setState(() {
+            _cameraController = fresh;
+            _isCameraReady = true;
+          });
+        }
+      } catch (reErr) {
+        debugPrint("Re-init preview fallback gagal: $reErr");
+      }
       _startFallbackLoop();
     }
   }
