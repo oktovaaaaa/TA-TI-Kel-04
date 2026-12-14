@@ -49,8 +49,8 @@ Definisi setiap model ada di **`models/ablasi/`** (satu file per model, fungsi `
 
 Menjalankan semuanya (di tmux, dari root repo):
 ```bash
-bash eksperimen_split_resmi/run_15_model.sh            # 15 model berurutan
-bash eksperimen_split_resmi/run_15_model.sh h7 h8 h9   # model tertentu
+bash training/run_15_model.sh            # 15 model berurutan
+bash training/run_15_model.sh h7 h8 h9   # model tertentu
 ```
 Model yang sudah punya `final_summary.json` (termasuk nama lama seperti
 `c_tiny_v_tiny_freeze` / `hybrid_freeze`) otomatis dilewati.
@@ -79,7 +79,7 @@ Struktur yang dibutuhkan di server (dari root repo):
 ```
 TA-TI-Kel-04/
 ├── models/                     (sudah ada)
-├── eksperimen_split_resmi/     (folder ini, termasuk split/split.csv)
+├── training/     (folder ini, termasuk split/split.csv)
 └── CelebA_Spoof/
     ├── Data/train, Data/test
     └── metas/intra_test/
@@ -87,15 +87,15 @@ TA-TI-Kel-04/
 
 Semua eksperimen berurutan:
 ```bash
-bash eksperimen_split_resmi/run_semua.sh
+bash training/run_semua.sh
 ```
 Satu eksperimen saja:
 ```bash
-python eksperimen_split_resmi/train.py --model hybrid --mode fullft --workers 8
+python training/train.py --model hybrid --mode fullft --workers 8
 ```
 Jika dataset ada di lokasi lain:
 ```bash
-python eksperimen_split_resmi/train.py --model hybrid --mode fullft --data_dir /path/ke/CelebA_Spoof
+python training/train.py --model hybrid --mode fullft --data_dir /path/ke/CelebA_Spoof
 ```
 Jika training terputus, jalankan perintah yang sama dengan `--resume` untuk melanjutkan
 dari epoch terakhir.

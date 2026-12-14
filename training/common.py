@@ -415,6 +415,105 @@ def cetak_rincian_parameter(rincian: dict):
     _baris("TOTAL KESELURUHAN", rincian["total"])
 
 
+# Nilai GFLOPs referensi (1 citra 224x224, FlopCounterMode) untuk 15 model
+GFLOPS_MODEL = {
+    "h1": 11.46, "h2": 18.76, "h3": 47.65,
+    "h4": 19.92, "h5": 27.22, "h6": 56.11,
+    "h7": 33.26, "h8": 40.57, "h9": 69.47,
+    "c1": 8.91,  "c2": 17.37, "c3": 30.71,
+    "v4": 2.18,  "v5": 8.55,  "v6": 33.82,
+}
+
+
+def hitung_gflops(model: nn.Module, img_size: int = 224):
+    """Mengukur GFLOPs untuk 1 citra (1, 3, img_size, img_size) dengan FlopCounterMode."""
+    try:
+        from torch.utils.flop_counter import FlopCounterMode
+        was_training = model.training
+        device = next(model.parameters()).device
+        model.eval()
+        x = torch.randn(1, 3, img_size, img_size, device=device)
+        with torch.no_grad(), FlopCounterMode(display=False) as fc:
+            model(x)
+        if was_training:
+            model.train()
+        return round(fc.get_total_flops() / 1e9, 2)
+    except Exception:
+        return None
+
+
+def plot_parameter_breakdown(rincian: dict, judul: str, path: Path):
+    """Grafik batang horizontal (Trainable vs Frozen) per komponen: ConvNeXt per stage, ViT, S-Adapter, Fusi, Classifier."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    items = []
+    if rincian["convnext"]["total"] > 0:
+        for k_st, lbl in (
+            ("stem", "ConvNeXt Stem"),
+            ("stage_1", "ConvNeXt Stage 1"),
+            ("stage_2", "ConvNeXt Stage 2"),
+            ("stage_3", "ConvNeXt Stage 3"),
+            ("stage_4", "ConvNeXt Stage 4"),
+            ("final_norm", "ConvNeXt Norm"),
+            ("token_proj", "ConvNeXt Token Proj"),
+        ):
+            st = rincian["convnext"]["per_stage"][k_st]
+            if st["total"] > 0:
+                items.append((lbl, st["trainable"], st["frozen"]))
+    if rincian["vit"]["total"] > 0:
+        items.append(("ViT Backbone", rincian["vit"]["trainable"], rincian["vit"]["frozen"]))
+    if rincian["s_adapter"]["convnext"]["total"] > 0:
+        d = rincian["s_adapter"]["convnext"]
+        items.append(("S-Adapter ConvNeXt (1x)", d["trainable"], d["frozen"]))
+    if rincian["s_adapter"]["vit"]["total"] > 0:
+        d = rincian["s_adapter"]["vit"]
+        items.append(("S-Adapter ViT (24x)", d["trainable"], d["frozen"]))
+    if rincian["fusi"]["total"] > 0:
+        d1 = rincian["fusi"]["cross_attention"]
+        d2 = rincian["fusi"]["refinement_block"]
+        items.append(("Fusi: Cross-Attention", d1["trainable"], d1["frozen"]))
+        items.append(("Fusi: Refinement Block", d2["trainable"], d2["frozen"]))
+    if rincian["classifier"]["total"] > 0:
+        d = rincian["classifier"]
+        items.append(("Classifier Head", d["trainable"], d["frozen"]))
+
+    if not items:
+        return
+
+    labels = [x[0] for x in items][::-1]
+    tr_m = [x[1] / 1e6 for x in items][::-1]
+    fr_m = [x[2] / 1e6 for x in items][::-1]
+    tot_raw = [x[1] + x[2] for x in items][::-1]
+
+    fig, ax = plt.subplots(figsize=(10, max(4.5, 0.48 * len(labels) + 1.5)))
+    y = np.arange(len(labels))
+    ax.barh(y, tr_m, color="#2563EB", label="Trainable")
+    ax.barh(y, fr_m, left=tr_m, color="#94A3B8", label="Frozen")
+
+    max_x = max((t + f) for t, f in zip(tr_m, fr_m)) if tr_m else 1.0
+    for idx, (t, f, raw) in enumerate(zip(tr_m, fr_m, tot_raw)):
+        pct = 100.0 * t / (t + f) if (t + f) > 0 else 0.0
+        status = "Trainable" if pct > 99.9 else ("Frozen" if pct < 0.1 else f"{pct:.1f}% Train")
+        ax.text(t + f + max_x * 0.015, idx, f"{raw:,} ({status})", va="center", fontsize=8.5)
+
+    tot_all = rincian["total"]
+    ax.set_yticks(y, labels, fontsize=9.5)
+    ax.set_xlim(0, max_x * 1.38)
+    ax.set_xlabel("Jumlah Parameter (Juta / M)")
+    ax.set_title(
+        f"{judul}\nTotal: {tot_all['total']:,} | Trainable: {tot_all['trainable']:,} "
+        f"({tot_all['trainable_percentage']}%) | Frozen: {tot_all['frozen']:,}",
+        fontsize=10.5,
+    )
+    ax.grid(axis="x", alpha=0.3)
+    ax.legend(loc="lower right", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
 # ============================================================
 # GRAFIK
 # ============================================================

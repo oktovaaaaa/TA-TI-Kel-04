@@ -109,7 +109,7 @@ Evaluasi dilakukan mengikuti standar pengujian *Face Anti-Spoofing* (**ISO/IEC 3
 ┌──────────────────────────── FASE A: PERSIAPAN DATA ────────────────────────────┐
 │ CelebA_Spoof/metas/intra_test/train_label.txt + test_label.txt                 │
 │        │                                                                       │
-│        ▼  eksperimen_split_resmi/buat_split.py                                 │
+│        ▼  training/buat_split.py                                 │
 │ split_80_10_10/split.csv   (path, subject, label, split=train/val/test)        │
 └────────────────────────────────────────────────────────────────────────────────┘
                                    │
@@ -183,7 +183,7 @@ Format setiap entri: **nama fungsi/kelas** → apa yang dilakukan → *dipanggil
 
 ### 6.1 Tahap 1 — Membuat Split Data
 
-#### [`eksperimen_split_resmi/buat_split.py`](eksperimen_split_resmi/buat_split.py)
+#### [`training/buat_split.py`](training/buat_split.py)
 Membuat `split.csv` yang membagi seluruh citra CelebA-Spoof per **subjek** (satu orang hanya ada di satu bagian). Dijalankan **sekali** sebelum training.
 
 **Alur file:** `main()` → `baca_label_resmi()` ×2 (train & test resmi) → gabung → catat label folder yang beda dari label resmi → `bagi_80_10_10()` (atau `bagi_resmi()`) → assert tidak ada subjek bocor → (opsional) cek file ada di disk → simpan `split.csv` → `ringkas()` → simpan `ringkasan_split.csv/.json`.
@@ -277,7 +277,7 @@ models/ablasi/__init__.py  ── buat_model("h3")  (dispatcher: kode → file)
 
 ### 6.3 Tahap 3 — Komponen Bersama Training (`common.py`)
 
-#### [`eksperimen_split_resmi/common.py`](eksperimen_split_resmi/common.py)
+#### [`training/common.py`](training/common.py)
 Berisi dataset, transformasi, metrik, pembuat model & optimizer, dan grafik. Di-*import* oleh `train.py`.
 
 | Objek / Fungsi | Catatan |
@@ -301,7 +301,7 @@ Berisi dataset, transformasi, metrik, pembuat model & optimizer, dan grafik. Di-
 
 ### 6.4 Tahap 4 — Training
 
-#### [`eksperimen_split_resmi/train.py`](eksperimen_split_resmi/train.py)
+#### [`training/train.py`](training/train.py)
 
 **Alur `main()`:**
 1. Baca argumen → tentukan folder output `hasil/split_<split>/<model>_<mode>/` → semua print juga ditulis ke `log_training.txt` (`Tee`).
@@ -332,12 +332,12 @@ Argumen penting: `--model` (h1..v6 / alias), `--batch_size`, `--lr_adapter`, `--
 #### Skrip runner (`.sh`) — dijalankan di server
 | File | Catatan |
 | :--- | :--- |
-| [`run_conv_tiny.sh`](eksperimen_split_resmi/run_conv_tiny.sh) | Buat split jika belum ada → latih H1, H2, H3 (nama alias `c_tiny_v_*`) berurutan dengan `--resume`, log ke `training_<model>_<mode>.log`. `WORKERS=2` agar hemat RAM. |
-| [`run_conv_small.sh`](eksperimen_split_resmi/run_conv_small.sh) | Sama untuk H4, H5, H6 (`c_small_v_*`); melewati H5 jika hasil `hybrid_freeze` sudah ada. |
-| [`run_semua.sh`](eksperimen_split_resmi/run_semua.sh) | Runner awal: `hybrid` & `convnext` dalam mode freeze dan fullft. |
+| [`run_conv_tiny.sh`](training/run_conv_tiny.sh) | Buat split jika belum ada → latih H1, H2, H3 (nama alias `c_tiny_v_*`) berurutan dengan `--resume`, log ke `training_<model>_<mode>.log`. `WORKERS=2` agar hemat RAM. |
+| [`run_conv_small.sh`](training/run_conv_small.sh) | Sama untuk H4, H5, H6 (`c_small_v_*`); melewati H5 jika hasil `hybrid_freeze` sudah ada. |
+| [`run_semua.sh`](training/run_semua.sh) | Runner awal: `hybrid` & `convnext` dalam mode freeze dan fullft. |
 | `run_grid_search.sh`, `run_15_model.sh` | **Saat ini kosong (0 byte)** di repo — lihat Bagian 8. |
 
-#### [`eksperimen_split_resmi/kirim_wa.py`](eksperimen_split_resmi/kirim_wa.py) — notifikasi WhatsApp (opsional)
+#### [`training/kirim_wa.py`](training/kirim_wa.py) — notifikasi WhatsApp (opsional)
 | Fungsi | Catatan |
 | :--- | :--- |
 | `load_env(env_path)` | Baca `FONNTE_TOKEN` & `WA_TARGET` dari `~/.fonnte_env` atau environment variable. |
@@ -349,7 +349,7 @@ Argumen penting: `--model` (h1..v6 / alias), `--batch_size`, `--lr_adapter`, `--
 
 ### 6.5 Tahap 5 — Rekap Hasil Grid Search
 
-#### [`eksperimen_split_resmi/rekap_grid_search.py`](eksperimen_split_resmi/rekap_grid_search.py)
+#### [`training/rekap_grid_search.py`](training/rekap_grid_search.py)
 **Alur:** cari semua `hasil_grid/split_<split>/*/final_summary.json` → baca `config.json` (LR, batch) → ambil metrik val & test → hitung metrik test dengan **threshold EER validasi** → urutkan → simpan CSV → pilih 1 konfigurasi terbaik per model.
 
 | Fungsi | Catatan |
@@ -529,19 +529,19 @@ Mengukur latensi **end-to-end** (jaringan + server) seperti yang dialami HP.
 pip install -r requirements.txt
 
 # 1. Buat split data (sekali saja)
-python eksperimen_split_resmi/buat_split.py --data_dir ./CelebA_Spoof --cek_file
+python training/buat_split.py --data_dir ./CelebA_Spoof --cek_file
 
 # 2. (opsional) uji cepat bahwa model bisa dibangun & forward
 python -m models.hybrid_convnext_vit_s_adapter
 
 # 3. Training satu model (contoh H3, satu kombinasi grid search)
-python eksperimen_split_resmi/train.py --model h3 --batch_size 32 \
+python training/train.py --model h3 --batch_size 32 \
     --lr_adapter 5e-5 --lr_head 1e-3 --data_dir ./CelebA_Spoof --workers 2 --resume
 #    atau beberapa model sekaligus:
-bash eksperimen_split_resmi/run_conv_tiny.sh
+bash training/run_conv_tiny.sh
 
 # 4. Rekap hasil grid search (membaca hasil_grid/split_80_10_10/*)
-python eksperimen_split_resmi/rekap_grid_search.py
+python training/rekap_grid_search.py
 
 # 5. (opsional) tabel parameter & gambar arsitektur untuk laporan
 python arsitektur_baru/generate_tabel.py
@@ -576,7 +576,7 @@ Hal-hal berikut ditemukan saat menyusun dokumentasi ini. Kodenya **belum diubah*
 2. **Docstring `api_server.py` sudah tidak sesuai kode.** Docstring menyebut MediaPipe BlazeFace / Haar Cascade, padahal kode memakai **OpenCV YuNet**. Komentar di `run_inference` ("Multi-Rotasi + Alt2 + Contrast Equalization") juga tidak lagi ada di kode.
 3. **Pemilihan model di server berdasarkan nama file.** `load_h5_model` hanya membangun **H3** jika path checkpoint mengandung teks `h3`; selain itu selalu membangun **H5**. Angka `test_accuracy`/`test_hter` di `MODEL_INFO` diketik manual, bukan dibaca dari checkpoint.
 4. **Skrip `evaluation/test_*.py` belum membaca format checkpoint `train.py`.** `train.py` menyimpan bobot di key `"model"`, sedangkan ketiga skrip ini hanya mencari `model_state_dict` / `model_state`, sehingga `load_state_dict` akan gagal untuk `best_checkpoint.pth` hasil `train.py`. (`api_server.py` sudah menangani key `"model"`.) Skrip ini juga hanya mendukung model **Hybrid**, bukan baseline C/V.
-5. **`run_grid_search.sh` dan `run_15_model.sh` kosong (0 byte)** di repo, walaupun disebut di dokumentasi lama. Hasil grid search dibaca dari `eksperimen_split_resmi/hasil_grid/`, sedangkan `train.py` secara default menulis ke `eksperimen_split_resmi/hasil/`; gunakan `--out_dir hasil_grid/split_80_10_10/<nama_run>` saat grid search.
+5. **`run_grid_search.sh` dan `run_15_model.sh` kosong (0 byte)** di repo, walaupun disebut di dokumentasi lama. Hasil grid search dibaca dari `training/hasil_grid/`, sedangkan `train.py` secara default menulis ke `training/hasil/`; gunakan `--out_dir hasil_grid/split_80_10_10/<nama_run>` saat grid search.
 6. **Deteksi wajah berbeda antara HP dan server.** HP memakai ML Kit hanya untuk memutuskan *kapan* mengirim foto. Server tetap mendeteksi ulang dengan YuNet dan meng-crop sendiri, jadi kotak di layar (ML Kit) bisa sedikit berbeda dari area yang dinilai model.
 7. **Crop saat training vs saat inferensi berbeda.** Training memakai bounding box resmi CelebA-Spoof (`*_BB.txt`); server memakai box YuNet + margin 15%. Perbedaan ini wajar, tetapi perlu disebut di laporan jika membahas performa di dunia nyata.
 

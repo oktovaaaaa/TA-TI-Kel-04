@@ -24,10 +24,10 @@ Catatan metodologi:
   hanya dievaluasi SEKALI di akhir menggunakan checkpoint terbaik (final_summary.json).
 
 Contoh:
-  python eksperimen_split_resmi/train.py --model hybrid   --mode freeze
-  python eksperimen_split_resmi/train.py --model hybrid   --mode fullft
-  python eksperimen_split_resmi/train.py --model convnext --mode freeze
-  python eksperimen_split_resmi/train.py --model convnext --mode fullft
+  python training/train.py --model hybrid   --mode freeze
+  python training/train.py --model hybrid   --mode fullft
+  python training/train.py --model convnext --mode freeze
+  python training/train.py --model convnext --mode fullft
 """
 
 import os
@@ -53,7 +53,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
     SplitDataset, train_transform, eval_transform, make_weighted_sampler,
     hitung_metrik, buat_model, buat_optimizer, statistik_parameter,
-    rincian_parameter, cetak_rincian_parameter, FocalLoss,
+    rincian_parameter, cetak_rincian_parameter, hitung_gflops,
+    plot_parameter_breakdown, FocalLoss,
     plot_confusion_matrix, plot_roc, plot_history, KONFIG_MODEL,
 )
 
@@ -272,6 +273,9 @@ def main():
     model = buat_model(args.model, args.mode, pretrained=not args.no_pretrained).to(device)
     stat = statistik_parameter(model)
     rincian = rincian_parameter(model)
+    gflops_val = hitung_gflops(model, img_size=224)
+    if gflops_val is not None:
+        stat["gflops"] = gflops_val
     optimizer, jumlah_grup = buat_optimizer(model, args.lr_backbone, args.lr_adapter, args.lr_head)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     criterion = FocalLoss(gamma=2.0, alpha=0.25)
@@ -280,7 +284,10 @@ def main():
     print(f"\nParameter total     : {stat['total_parameters']:,}")
     print(f"Parameter dilatih   : {stat['trainable_parameters']:,} ({stat['trainable_percentage']}%)")
     print(f"Parameter dibekukan : {stat['frozen_parameters']:,}")
+    if gflops_val is not None:
+        print(f"Kompleksitas GFLOPs : {gflops_val:.2f} GFLOPs (1 citra 224x224)")
     cetak_rincian_parameter(rincian)
+    plot_parameter_breakdown(rincian, f"Rincian Parameter {nama_run}", out_dir / "parameter_breakdown.png")
     print()
     for g in optimizer.param_groups:
         print(f"  grup {g['name']:<8}: {jumlah_grup[g['name']]:>12,} parameter | lr awal {g['lr']:.0e}")
@@ -408,6 +415,7 @@ def main():
     plot_history(hist_df, f"Riwayat training {nama_run}", out_dir / "training_history.png")
 
     gagal = sum(d.n_gagal for d in ds.values())
+    ukuran_pth_mb = round(best_ckpt.stat().st_size / (1024 * 1024), 2) if best_ckpt.exists() else None
     ringkasan = {
         "eksperimen": nama_run,
         "deskripsi_model": KONFIG_MODEL[args.model],
@@ -415,6 +423,7 @@ def main():
         "selesai": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
         "parameter": stat,
         "parameter_rincian": rincian,
+        "ukuran_checkpoint_mb": ukuran_pth_mb,
         "epoch_dijalankan": int(epoch),
         "epoch_terbaik": int(es.best_epoch),
         "early_stopping_terpicu": bool(es.early_stop),

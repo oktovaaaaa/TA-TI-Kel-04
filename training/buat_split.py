@@ -22,7 +22,7 @@ Output (folder ./split):
 - label_folder_vs_resmi.csv      : citra yang label foldernya berbeda dari label resmi
 
 Cara pakai:
-    python eksperimen_split_resmi/buat_split.py --data_dir ./CelebA_Spoof
+    python training/buat_split.py --data_dir ./CelebA_Spoof
 """
 
 import argparse

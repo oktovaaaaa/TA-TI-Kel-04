@@ -43,8 +43,8 @@ hasil_prediksi.png
 wandb/
 
 # Split CSV besar & hasil grid search
-eksperimen_split_resmi/split_*/split.csv
-eksperimen_split_resmi/hasil_grid/
+training/split_*/split.csv
+training/hasil_grid/
 
 # Video files
 video/
