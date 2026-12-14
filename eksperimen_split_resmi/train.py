@@ -14,7 +14,7 @@ Mode:
 Yang dicatat SETIAP EPOCH (training_history.csv / .json):
   - waktu train & validation (detik) + throughput (citra/detik) + total waktu epoch
   - learning rate tiap kelompok parameter
-  - metrik lengkap train / val: loss, accuracy, balanced accuracy, precision,
+  - metrik lengkap train / val: l                                           oss, accuracy, balanced accuracy, precision,
     recall, F1 (live, spoof, macro), APCER, BPCER, HTER, AUC, EER, TP/TN/FP/FN
   - status checkpoint terbaik (val_hter terendah), penghitung early stopping, memori GPU puncak
 
@@ -52,7 +52,8 @@ from tqdm.auto import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
     SplitDataset, train_transform, eval_transform, make_weighted_sampler,
-    hitung_metrik, buat_model, buat_optimizer, statistik_parameter, FocalLoss,
+    hitung_metrik, buat_model, buat_optimizer, statistik_parameter,
+    rincian_parameter, cetak_rincian_parameter, FocalLoss,
     plot_confusion_matrix, plot_roc, plot_history, KONFIG_MODEL,
 )
 
@@ -270,6 +271,7 @@ def main():
     # ---------------- MODEL ----------------
     model = buat_model(args.model, args.mode, pretrained=not args.no_pretrained).to(device)
     stat = statistik_parameter(model)
+    rincian = rincian_parameter(model)
     optimizer, jumlah_grup = buat_optimizer(model, args.lr_backbone, args.lr_adapter, args.lr_head)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     criterion = FocalLoss(gamma=2.0, alpha=0.25)
@@ -278,6 +280,8 @@ def main():
     print(f"\nParameter total     : {stat['total_parameters']:,}")
     print(f"Parameter dilatih   : {stat['trainable_parameters']:,} ({stat['trainable_percentage']}%)")
     print(f"Parameter dibekukan : {stat['frozen_parameters']:,}")
+    cetak_rincian_parameter(rincian)
+    print()
     for g in optimizer.param_groups:
         print(f"  grup {g['name']:<8}: {jumlah_grup[g['name']]:>12,} parameter | lr awal {g['lr']:.0e}")
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if device.type == 'cuda' else 'CPU'}) | "
@@ -290,6 +294,7 @@ def main():
         "split_data": args.split,
         "args": vars(args),
         "parameter": stat,
+        "parameter_rincian": rincian,
         "parameter_per_grup_lr": jumlah_grup,
         "data": {s: {"citra": len(d), "subjek": int(d.subject.nunique()),
                      "live": int((d.label == 1).sum()), "spoof": int((d.label == 0).sum())}
@@ -409,6 +414,7 @@ def main():
         "mode": args.mode,
         "selesai": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
         "parameter": stat,
+        "parameter_rincian": rincian,
         "epoch_dijalankan": int(epoch),
         "epoch_terbaik": int(es.best_epoch),
         "early_stopping_terpicu": bool(es.early_stop),

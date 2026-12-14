@@ -247,6 +247,174 @@ def statistik_parameter(model: nn.Module) -> dict:
     }
 
 
+def _ringkas_param(total: int, trainable: int) -> dict:
+    return {
+        "total": total,
+        "trainable": trainable,
+        "frozen": total - trainable,
+        "trainable_percentage": round(100 * trainable / total, 2) if total > 0 else 0.0,
+    }
+
+
+def rincian_parameter(model: nn.Module) -> dict:
+    """
+    Memecah jumlah parameter (total, trainable, frozen, % trainable) secara terpisah untuk:
+      - convnext (lengkap per stage: stem, stage_1..4, final_norm, token_proj)
+      - vit (backbone ViT)
+      - s_adapter (terpisah s_adapter convnext, s_adapter vit, dan total s_adapter)
+      - fusi (cross_attention + refinement_block)
+      - classifier
+      - total keseluruhan
+    Berlaku untuk seluruh 15 model (H1..H9, C1..C3, V4..V6) pada mode freeze maupun fullft.
+    """
+    buckets = {
+        "convnext_stem": [0, 0],
+        "convnext_stage_1": [0, 0],
+        "convnext_stage_2": [0, 0],
+        "convnext_stage_3": [0, 0],
+        "convnext_stage_4": [0, 0],
+        "convnext_final_norm": [0, 0],
+        "convnext_token_proj": [0, 0],
+        "vit_backbone": [0, 0],
+        "s_adapter_convnext": [0, 0],
+        "s_adapter_vit": [0, 0],
+        "fusi_cross_attention": [0, 0],
+        "fusi_refinement_block": [0, 0],
+        "classifier": [0, 0],
+        "lainnya": [0, 0],
+    }
+
+    for n, p in model.named_parameters():
+        num = p.numel()
+        tr = num if p.requires_grad else 0
+
+        if n.startswith(("convnext_branch.s_adapter.", "s_adapter.")):
+            key = "s_adapter_convnext"
+        elif n.startswith(("vit_branch.adapters_msa.", "vit_branch.adapters_mlp.", "adapters_msa.", "adapters_mlp.")):
+            key = "s_adapter_vit"
+        elif n.startswith(("convnext_branch.stem.", "stem.")):
+            key = "convnext_stem"
+        elif n.startswith(("convnext_branch.stages.0.", "stages.0.")):
+            key = "convnext_stage_1"
+        elif n.startswith(("convnext_branch.stages.1.", "stages.1.")):
+            key = "convnext_stage_2"
+        elif n.startswith(("convnext_branch.stages.2.", "stages.2.")):
+            key = "convnext_stage_3"
+        elif n.startswith(("convnext_branch.stages.3.", "stages.3.")):
+            key = "convnext_stage_4"
+        elif n.startswith(("convnext_branch.final_norm.", "final_norm.")):
+            key = "convnext_final_norm"
+        elif n.startswith(("convnext_branch.token_proj.", "convnext_branch.token_norm.")):
+            key = "convnext_token_proj"
+        elif n.startswith(("vit_branch.vit.", "vit.")):
+            key = "vit_backbone"
+        elif n.startswith("cross_attention."):
+            key = "fusi_cross_attention"
+        elif n.startswith("refinement_block."):
+            key = "fusi_refinement_block"
+        elif n.startswith("classifier."):
+            key = "classifier"
+        else:
+            key = "lainnya"
+
+        buckets[key][0] += num
+        buckets[key][1] += tr
+
+    def _sum(*keys):
+        return sum(buckets[k][0] for k in keys), sum(buckets[k][1] for k in keys)
+
+    cn_keys = (
+        "convnext_stem", "convnext_stage_1", "convnext_stage_2",
+        "convnext_stage_3", "convnext_stage_4", "convnext_final_norm", "convnext_token_proj",
+    )
+    cn_tot, cn_tr = _sum(*cn_keys)
+    vit_tot, vit_tr = _sum("vit_backbone")
+    sa_tot, sa_tr = _sum("s_adapter_convnext", "s_adapter_vit")
+    fusi_tot, fusi_tr = _sum("fusi_cross_attention", "fusi_refinement_block")
+    cls_tot, cls_tr = _sum("classifier")
+    oth_tot, oth_tr = _sum("lainnya")
+    all_tot = cn_tot + vit_tot + sa_tot + fusi_tot + cls_tot + oth_tot
+    all_tr = cn_tr + vit_tr + sa_tr + fusi_tr + cls_tr + oth_tr
+
+    return {
+        "convnext": {
+            **_ringkas_param(cn_tot, cn_tr),
+            "per_stage": {
+                "stem": _ringkas_param(*buckets["convnext_stem"]),
+                "stage_1": _ringkas_param(*buckets["convnext_stage_1"]),
+                "stage_2": _ringkas_param(*buckets["convnext_stage_2"]),
+                "stage_3": _ringkas_param(*buckets["convnext_stage_3"]),
+                "stage_4": _ringkas_param(*buckets["convnext_stage_4"]),
+                "final_norm": _ringkas_param(*buckets["convnext_final_norm"]),
+                "token_proj": _ringkas_param(*buckets["convnext_token_proj"]),
+            },
+        },
+        "vit": _ringkas_param(vit_tot, vit_tr),
+        "s_adapter": {
+            **_ringkas_param(sa_tot, sa_tr),
+            "convnext": _ringkas_param(*buckets["s_adapter_convnext"]),
+            "vit": _ringkas_param(*buckets["s_adapter_vit"]),
+        },
+        "fusi": {
+            **_ringkas_param(fusi_tot, fusi_tr),
+            "cross_attention": _ringkas_param(*buckets["fusi_cross_attention"]),
+            "refinement_block": _ringkas_param(*buckets["fusi_refinement_block"]),
+        },
+        "classifier": _ringkas_param(cls_tot, cls_tr),
+        "lainnya": _ringkas_param(oth_tot, oth_tr),
+        "total": _ringkas_param(all_tot, all_tr),
+    }
+
+
+def cetak_rincian_parameter(rincian: dict):
+    """Mencetak tabel rincian parameter (total, trainable, frozen, % trainable) per komponen."""
+    print("\n--- RINCIAN PARAMETER PER KOMPONEN ---")
+    print(f"  {'Komponen':<28} {'Total':>13} {'Trainable':>13} {'Frozen':>13} {'%Train':>8}")
+    print("  " + "-" * 79)
+
+    def _baris(label: str, d: dict):
+        print(f"  {label:<28} {d['total']:>13,} {d['trainable']:>13,} {d['frozen']:>13,} {d['trainable_percentage']:>7.2f}%")
+
+    if rincian["convnext"]["total"] > 0:
+        _baris("ConvNeXt (Total)", rincian["convnext"])
+        for nama_stage, label in (
+            ("stem", "  - stem"),
+            ("stage_1", "  - stage 1"),
+            ("stage_2", "  - stage 2"),
+            ("stage_3", "  - stage 3"),
+            ("stage_4", "  - stage 4"),
+            ("final_norm", "  - final_norm"),
+            ("token_proj", "  - token_proj"),
+        ):
+            st = rincian["convnext"]["per_stage"][nama_stage]
+            if st["total"] > 0:
+                _baris(label, st)
+
+    if rincian["vit"]["total"] > 0:
+        _baris("ViT Backbone", rincian["vit"])
+
+    if rincian["s_adapter"]["total"] > 0:
+        _baris("S-Adapter (Total)", rincian["s_adapter"])
+        if rincian["s_adapter"]["convnext"]["total"] > 0:
+            _baris("  - S-Adapter ConvNeXt", rincian["s_adapter"]["convnext"])
+        if rincian["s_adapter"]["vit"]["total"] > 0:
+            _baris("  - S-Adapter ViT (24x)", rincian["s_adapter"]["vit"])
+
+    if rincian["fusi"]["total"] > 0:
+        _baris("Fusi (Total)", rincian["fusi"])
+        _baris("  - cross_attention", rincian["fusi"]["cross_attention"])
+        _baris("  - refinement_block", rincian["fusi"]["refinement_block"])
+
+    if rincian["classifier"]["total"] > 0:
+        _baris("Classifier", rincian["classifier"])
+
+    if rincian["lainnya"]["total"] > 0:
+        _baris("Lainnya", rincian["lainnya"])
+
+    print("  " + "-" * 79)
+    _baris("TOTAL KESELURUHAN", rincian["total"])
+
+
 # ============================================================
 # GRAFIK
 # ============================================================
