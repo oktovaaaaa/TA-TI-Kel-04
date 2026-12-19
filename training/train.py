@@ -54,6 +54,7 @@ from common import (  # noqa: E402
     SplitDataset, train_transform, eval_transform, make_weighted_sampler,
     hitung_metrik, buat_model, buat_optimizer, statistik_parameter,
     rincian_parameter, cetak_rincian_parameter, hitung_gflops,
+    hitung_ukuran_memori_model, statistik_resource, benchmark_inferensi_single,
     plot_parameter_breakdown, FocalLoss,
     plot_confusion_matrix, plot_roc, plot_history, KONFIG_MODEL,
 )
@@ -168,11 +169,15 @@ def jalankan_epoch(model, loader, criterion, device, amp_dtype, optimizer=None, 
     sinkron(device)
     durasi = time.time() - t0
 
+    n_batches = max(len(loader), 1)
     y_all, s_all, idx_all = np.concatenate(y_all), np.concatenate(s_all), np.concatenate(idx_all)
     m = hitung_metrik(y_all, s_all)
     m["loss"] = total_loss / max(n, 1)
     m["time_sec"] = durasi
+    m["avg_batch_latency_ms"] = (durasi / n_batches) * 1000.0
+    m["avg_image_latency_ms"] = (durasi / max(n, 1)) * 1000.0
     m["throughput_img_per_sec"] = n / durasi if durasi > 0 else 0.0
+    m["fps"] = m["throughput_img_per_sec"]
     return m, idx_all, y_all, s_all
 
 
@@ -212,6 +217,7 @@ def main():
     p.add_argument("--no_pretrained", action="store_true", help="Hanya untuk uji cepat tanpa internet")
     p.add_argument("--max_per_split", type=int, default=0, help="Uji cepat: batasi jumlah citra per bagian")
     p.add_argument("--resume", action="store_true", help="Lanjutkan dari last_checkpoint.pth")
+    p.add_argument("--require_gpu", action="store_true", help="Hentikan paksa jika CUDA GPU tidak tersedia")
     args = p.parse_args()
 
     nama_run = f"{args.model}_{args.mode}"
@@ -223,6 +229,8 @@ def main():
 
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if args.require_gpu and device.type != "cuda":
+        sys.exit("[ERROR] --require_gpu aktif tetapi CUDA GPU tidak tersedia (cek nvidia-smi / driver).")
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
@@ -276,16 +284,21 @@ def main():
     gflops_val = hitung_gflops(model, img_size=224)
     if gflops_val is not None:
         stat["gflops"] = gflops_val
+    mem_model = hitung_ukuran_memori_model(model, img_size=224)
     optimizer, jumlah_grup = buat_optimizer(model, args.lr_backbone, args.lr_adapter, args.lr_head)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     criterion = FocalLoss(gamma=2.0, alpha=0.25)
     es = EarlyStopping(args.patience, args.min_delta)
 
-    print(f"\nParameter total     : {stat['total_parameters']:,}")
+    print(f"\nParameter total     : {stat['total_parameters']:,} ({stat['total_params_m']:.3f} M)")
     print(f"Parameter dilatih   : {stat['trainable_parameters']:,} ({stat['trainable_percentage']}%)")
-    print(f"Parameter dibekukan : {stat['frozen_parameters']:,}")
+    print(f"Parameter dibekukan : {stat['frozen_parameters']:,} (Non-trainable: {stat['non_trainable_parameters']:,})")
     if gflops_val is not None:
         print(f"Kompleksitas GFLOPs : {gflops_val:.2f} GFLOPs (1 citra 224x224)")
+    print(f"Ukuran Memori (b=1) : Input {mem_model['input_size_mb']:.2f} MB | "
+          f"Fwd/Bwd {mem_model['forward_backward_pass_size_mb']:.2f} MB | "
+          f"Params {mem_model['params_size_mb']:.2f} MB | "
+          f"Total Est. {mem_model['estimated_total_size_mb']:.2f} MB")
     cetak_rincian_parameter(rincian)
     plot_parameter_breakdown(rincian, f"Rincian Parameter {nama_run}", out_dir / "parameter_breakdown.png")
     print()
@@ -302,6 +315,7 @@ def main():
         "args": vars(args),
         "parameter": stat,
         "parameter_rincian": rincian,
+        "memori_model": mem_model,
         "parameter_per_grup_lr": jumlah_grup,
         "data": {s: {"citra": len(d), "subjek": int(d.subject.nunique()),
                      "live": int((d.label == 1).sum()), "spoof": int((d.label == 0).sum())}
@@ -360,10 +374,13 @@ def main():
         for nama, m in [("train", m_tr), ("val", m_va)]:
             for k, v in m.items():
                 rec[f"{nama}_{k}"] = round(v, 6) if isinstance(v, float) else v
+        res_now = statistik_resource()
         rec.update({
             "best_val_hter_so_far": round(es.best_ckpt_hter, 6), "is_best": int(is_best),
             "best_epoch_so_far": es.best_epoch, "early_stop_counter": es.counter,
             "gpu_peak_mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if device.type == "cuda" else None,
+            "ram_process_mb": res_now["ram_process_mb"],
+            "cpu_util_pct": res_now["cpu_util_pct"],
         })
         history.append(rec)
         hist_df = pd.DataFrame(history)
@@ -408,11 +425,19 @@ def main():
         hasil_akhir[nama] = bulatkan(m)
         print(f"{nama.upper():<5} acc {m['accuracy'] * 100:.2f}% | AUC {m['auc']:.4f} | EER {m['eer'] * 100:.2f}% | "
               f"APCER {m['apcer'] * 100:.2f}% | BPCER {m['bpcer'] * 100:.2f}% | HTER {m['hter'] * 100:.2f}% | "
-              f"F1-macro {m['f1_macro'] * 100:.2f}% | TP {m['tp']:,} TN {m['tn']:,} FP {m['fp']:,} FN {m['fn']:,} "
-              f"| waktu {m['time_sec']:.1f}s ({m['throughput_img_per_sec']:.0f} citra/s)")
+              f"ECE {m['ece']:.4f} | Brier {m['brier_score']:.4f} | F1-macro {m['f1_macro'] * 100:.2f}% | "
+              f"TP {m['tp']:,} TN {m['tn']:,} FP {m['fp']:,} FN {m['fn']:,} | "
+              f"waktu {m['time_sec']:.1f}s ({m['throughput_img_per_sec']:.0f} citra/s, "
+              f"batch {m['avg_batch_latency_ms']:.2f} ms, img {m['avg_image_latency_ms']:.3f} ms)")
 
     hist_df = pd.DataFrame(history)
     plot_history(hist_df, f"Riwayat training {nama_run}", out_dir / "training_history.png")
+
+    single_bench = benchmark_inferensi_single(model, device, amp_dtype, img_size=224)
+    res_akhir = statistik_resource()
+    max_vram_gb = round(torch.cuda.max_memory_allocated() / 1e9, 3) if device.type == "cuda" else None
+    print(f"Inferensi batch=1   : {single_bench['single_image_latency_ms']:.3f} ms/citra ({single_bench['single_image_fps']:.1f} FPS)")
+    print(f"Resource Runtime    : VRAM Peak {max_vram_gb} GB | RAM {res_akhir['ram_process_mb']} MB | CPU {res_akhir['cpu_util_pct']}%")
 
     gagal = sum(d.n_gagal for d in ds.values())
     ukuran_pth_mb = round(best_ckpt.stat().st_size / (1024 * 1024), 2) if best_ckpt.exists() else None
@@ -423,6 +448,13 @@ def main():
         "selesai": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
         "parameter": stat,
         "parameter_rincian": rincian,
+        "memori_model": mem_model,
+        "resource_runtime": {
+            "max_vram_allocated_gb": max_vram_gb,
+            "ram_process_mb": res_akhir["ram_process_mb"],
+            "cpu_util_pct": res_akhir["cpu_util_pct"],
+            **single_bench,
+        },
         "ukuran_checkpoint_mb": ukuran_pth_mb,
         "epoch_dijalankan": int(epoch),
         "epoch_terbaik": int(es.best_epoch),

@@ -31,7 +31,7 @@ from sklearn.metrics import roc_curve
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from common import GFLOPS_MODEL  # noqa: E402
+from common import GFLOPS_MODEL, hitung_kalibrasi  # noqa: E402
 
 
 # [PROTOKOL STANDAR PAPER IEEE / ECCV - Validation Threshold (VT)]:
@@ -50,6 +50,7 @@ def hitung_val_thr_metrics(pred_csv: Path, val_thr: float) -> dict:
 
     apcer = fp / (tn + fp) if (tn + fp) > 0 else 0.0
     bpcer = fn / (tp + fn) if (tp + fn) > 0 else 0.0
+    kal = hitung_kalibrasi(y, s)
     return {
         "test_tp_valthr": tp,
         "test_tn_valthr": tn,
@@ -59,6 +60,8 @@ def hitung_val_thr_metrics(pred_csv: Path, val_thr: float) -> dict:
         "test_apcer_valthr": round(apcer * 100, 2),
         "test_bpcer_valthr": round(bpcer * 100, 2),
         "test_hter_valthr": round((apcer + bpcer) / 2 * 100, 2),
+        "test_ece": round(kal["ece"], 6),
+        "test_brier": round(kal["brier_score"], 6),
     }
 
 
@@ -378,6 +381,30 @@ def main():
         if ukuran_mb is None and best_pth.exists():
             ukuran_mb = round(best_pth.stat().st_size / (1024 * 1024), 2)
 
+        mem = d.get("memori_model", cfg.get("memori_model", {}))
+        res = d.get("resource_runtime", {})
+        max_vram_gb = res.get("max_vram_allocated_gb")
+        if max_vram_gb is None:
+            hist_csv = folder / "training_history.csv"
+            if hist_csv.exists():
+                try:
+                    hdf = pd.read_csv(hist_csv, usecols=["gpu_peak_mem_gb"])
+                    if hdf["gpu_peak_mem_gb"].notna().any():
+                        max_vram_gb = round(float(hdf["gpu_peak_mem_gb"].max()), 2)
+                except Exception:
+                    pass
+
+        tput = float(te.get("throughput_img_per_sec", 0.0) or 0.0)
+        avg_img_lat = te.get("avg_image_latency_ms")
+        if avg_img_lat is None and tput > 0:
+            avg_img_lat = round(1000.0 / tput, 3)
+
+        val_tput = float(va.get("throughput_img_per_sec", 0.0) or 0.0)
+        val_img_lat = va.get("avg_image_latency_ms")
+        if val_img_lat is None and val_tput > 0:
+            val_img_lat = round(1000.0 / val_tput, 3)
+
+        tot_p = par.get("total_parameters")
         row = {
             "folder": folder.name,
             "model": model_code,
@@ -387,29 +414,65 @@ def main():
             "batch_size": cargs.get("batch_size"),
             "best_epoch": d.get("epoch_terbaik"),
             "epochs_run": d.get("epoch_dijalankan"),
-            "total_params": par.get("total_parameters"),
+            "total_params": tot_p,
+            "total_params_m": par.get("total_params_m", round(tot_p / 1e6, 3) if tot_p else None),
             "trainable_params": par.get("trainable_parameters"),
             "frozen_params": par.get("frozen_parameters"),
+            "non_trainable_params": par.get("non_trainable_parameters", par.get("frozen_parameters")),
             "trainable_pct": par.get("trainable_percentage"),
             "gflops": par.get("gflops", GFLOPS_MODEL.get(model_code)),
+            "input_size_mb": mem.get("input_size_mb"),
+            "fwd_bwd_size_mb": mem.get("forward_backward_pass_size_mb"),
+            "params_size_mb": mem.get("params_size_mb"),
+            "est_total_size_mb": mem.get("estimated_total_size_mb"),
             "ukuran_pth_mb": ukuran_mb,
+            "max_vram_gb": max_vram_gb,
+            "ram_process_mb": res.get("ram_process_mb"),
+            "cpu_util_pct": res.get("cpu_util_pct"),
             "val_acc": round(va.get("accuracy", 0.0) * 100, 2),
             "val_auc": round(va.get("auc", 0.0) * 100, 2),
+            "val_eer": round(va.get("eer", 0.0) * 100, 2),
+            "val_apcer": round(va.get("apcer", 0.0) * 100, 2),
+            "val_bpcer": round(va.get("bpcer", 0.0) * 100, 2),
             "val_hter": round(va.get("hter", 0.0) * 100, 2),
+            "val_ece": round(va["ece"], 6) if "ece" in va and va["ece"] is not None else None,
+            "val_brier": round(va["brier_score"], 6) if "brier_score" in va and va["brier_score"] is not None else None,
+            "val_fps": round(va.get("fps", val_tput), 2) if val_tput > 0 else None,
+            "val_batch_latency_ms": round(va["avg_batch_latency_ms"], 2) if "avg_batch_latency_ms" in va else None,
+            "val_image_latency_ms": round(val_img_lat, 3) if val_img_lat is not None else None,
             "test_auc": round(te.get("auc", 0.0) * 100, 2),
             "test_eer": round(te.get("eer", 0.0) * 100, 2),
             "test_acc_05": round(te.get("accuracy", 0.0) * 100, 2),
             "test_hter_05": round(te.get("hter", 0.0) * 100, 2),
+            "test_ece": round(te["ece"], 6) if "ece" in te and te["ece"] is not None else None,
+            "test_brier": round(te["brier_score"], 6) if "brier_score" in te and te["brier_score"] is not None else None,
             "test_tp_05": te.get("tp", 0),
             "test_tn_05": te.get("tn", 0),
             "test_fp_05": te.get("fp", 0),
             "test_fn_05": te.get("fn", 0),
-            "test_throughput": round(te.get("throughput_img_per_sec", 0.0), 2),
+            "test_throughput": round(tput, 2),
+            "test_fps": round(te.get("fps", tput), 2),
+            "test_batch_latency_ms": round(te["avg_batch_latency_ms"], 2) if "avg_batch_latency_ms" in te else None,
+            "test_image_latency_ms": round(avg_img_lat, 3) if avg_img_lat is not None else None,
+            "single_image_latency_ms": res.get("single_image_latency_ms"),
+            "single_image_fps": res.get("single_image_fps"),
         }
+
+        val_pred_path = folder / "predictions_val.csv"
+        if val_pred_path.exists() and (row["val_ece"] is None or row["val_brier"] is None):
+            vpdf = pd.read_csv(val_pred_path)
+            vkal = hitung_kalibrasi(vpdf["y_true"].values.astype(int), vpdf["prob_live"].values.astype(np.float64))
+            row["val_ece"] = round(vkal["ece"], 6)
+            row["val_brier"] = round(vkal["brier_score"], 6)
 
         pred_path = folder / "predictions_test.csv"
         if pred_path.exists() and "eer_threshold" in va:
             row.update(hitung_val_thr_metrics(pred_path, va["eer_threshold"]))
+        elif pred_path.exists():
+            pdf = pd.read_csv(pred_path)
+            kal = hitung_kalibrasi(pdf["y_true"].values.astype(int), pdf["prob_live"].values.astype(np.float64))
+            row["test_ece"] = round(kal["ece"], 6)
+            row["test_brier"] = round(kal["brier_score"], 6)
 
         rows.append(row)
 
@@ -433,7 +496,8 @@ def main():
     cols_show = [
         c for c in [
             "folder", "lr_adapter", "batch_size", "best_epoch",
-            "test_auc", "test_eer", "test_acc_valthr", "test_hter_valthr", "gflops", "test_throughput",
+            "test_auc", "test_eer", "test_acc_valthr", "test_hter_valthr",
+            "test_ece", "test_brier", "gflops", "test_throughput",
         ] if c in df.columns
     ]
     print(f"\n=== SEMUA HASIL GRID SEARCH ({len(df)} skenario selesai) ===")

@@ -5,7 +5,9 @@ dataset, transformasi, metrik lengkap, pembuat model, optimizer, dan grafik.
 Konvensi label: 1 = live, 0 = spoof. Skor model = probabilitas live.
 """
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -149,7 +151,12 @@ def hitung_metrik(y_true, y_score, threshold: float = 0.5) -> dict:
         "f1_macro": (f1_live + f1_spoof) / 2,
         "apcer": apcer, "bpcer": bpcer, "acer": (apcer + bpcer) / 2, "hter": (apcer + bpcer) / 2,
         "auc": float("nan"), "eer": float("nan"), "eer_threshold": float("nan"),
+        "ece": float("nan"), "brier_score": float("nan"),
     }
+    if len(y_true) > 0:
+        kal = hitung_kalibrasi(y_true, y_score)
+        m["ece"] = kal["ece"]
+        m["brier_score"] = kal["brier_score"]
     if len(np.unique(y_true)) == 2:
         m["auc"] = float(roc_auc_score(y_true, y_score))
         fpr, tpr, thr = roc_curve(y_true, y_score)
@@ -158,6 +165,37 @@ def hitung_metrik(y_true, y_score, threshold: float = 0.5) -> dict:
         m["eer"] = float((fpr[i] + fnr[i]) / 2)
         m["eer_threshold"] = float(thr[i])
     return m
+
+
+def hitung_kalibrasi(y_true, y_score, n_bins: int = 15) -> dict:
+    """
+    Menghitung metrik kalibrasi probabilitas:
+      - Expected Calibration Error (ECE) dengan n_bins bin seragam [0, 1]
+      - Brier Score: rata-rata kuadrat galat probabilitas (y_score - y_true)^2
+    """
+    y_true = np.asarray(y_true, dtype=np.float64)
+    y_score = np.clip(np.asarray(y_score, dtype=np.float64), 0.0, 1.0)
+    if len(y_true) == 0:
+        return {"ece": float("nan"), "brier_score": float("nan")}
+
+    brier = float(np.mean((y_score - y_true) ** 2))
+    y_pred = (y_score >= 0.5).astype(np.float64)
+    conf = np.maximum(y_score, 1.0 - y_score)
+    acc = (y_pred == y_true).astype(np.float64)
+
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(y_true)
+    for b_low, b_high in zip(bins[:-1], bins[1:]):
+        if b_low == 0.0:
+            mask = (conf >= b_low) & (conf <= b_high)
+        else:
+            mask = (conf > b_low) & (conf <= b_high)
+        cnt = int(mask.sum())
+        if cnt > 0:
+            ece += (cnt / n) * abs(float(acc[mask].mean()) - float(conf[mask].mean()))
+
+    return {"ece": float(ece), "brier_score": brier}
 
 
 # ============================================================
@@ -239,10 +277,13 @@ def buat_optimizer(model, lr_backbone, lr_adapter, lr_head):
 def statistik_parameter(model: nn.Module) -> dict:
     total = sum(p.numel() for p in model.parameters())
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    frozen = total - trainable
     return {
         "total_parameters": total,
+        "total_params_m": round(total / 1e6, 3),
         "trainable_parameters": trainable,
-        "frozen_parameters": total - trainable,
+        "frozen_parameters": frozen,
+        "non_trainable_parameters": frozen,
         "trainable_percentage": round(100 * trainable / total, 2),
     }
 
@@ -440,6 +481,144 @@ def hitung_gflops(model: nn.Module, img_size: int = 224):
         return round(fc.get_total_flops() / 1e9, 2)
     except Exception:
         return None
+
+
+def _tensor_nbytes(obj) -> int:
+    """Menghitung total byte tensor keluaran (mendukung Tensor, tuple/list, dict)."""
+    if isinstance(obj, torch.Tensor):
+        return obj.numel() * obj.element_size()
+    if isinstance(obj, dict):
+        return sum(_tensor_nbytes(v) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return sum(_tensor_nbytes(v) for v in obj)
+    return 0
+
+
+def hitung_ukuran_memori_model(model: nn.Module, img_size: int = 224) -> dict:
+    """
+    Menghitung rincian estimasi ukuran memori model (batch=1, 3x224x224):
+      - input_size_mb
+      - forward_backward_pass_size_mb
+      - params_size_mb
+      - estimated_total_size_mb
+    Menggunakan `torchinfo` jika terpasang, atau hook forward PyTorch sebagai fallback.
+    """
+    try:
+        from torchinfo import summary
+        device = next(model.parameters()).device
+        was_training = model.training
+        model.eval()
+        info = summary(model, input_size=(1, 3, img_size, img_size), device=str(device), verbose=0)
+        if was_training:
+            model.train()
+        inp_mb = round(info.total_input / (1024 ** 2), 2)
+        fb_mb = round(info.total_output_bytes / (1024 ** 2), 2)
+        par_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+        par_mb = round(par_bytes / (1024 ** 2), 2)
+        return {
+            "input_size_mb": inp_mb,
+            "forward_backward_pass_size_mb": fb_mb,
+            "params_size_mb": par_mb,
+            "estimated_total_size_mb": round(inp_mb + fb_mb + par_mb, 2),
+        }
+    except Exception:
+        pass
+
+    was_training = model.training
+    device = next(model.parameters()).device
+    model.eval()
+    x = torch.randn(1, 3, img_size, img_size, device=device)
+    act_bytes = [0]
+    hooks = []
+
+    def _hook(mod, _inp, out):
+        if len(list(mod.children())) == 0:
+            act_bytes[0] += _tensor_nbytes(out)
+
+    for m in model.modules():
+        if len(list(m.children())) == 0:
+            hooks.append(m.register_forward_hook(_hook))
+    try:
+        with torch.no_grad():
+            model(x)
+    finally:
+        for h in hooks:
+            h.remove()
+        if was_training:
+            model.train()
+
+    inp_mb = round(x.numel() * x.element_size() / (1024 ** 2), 2)
+    fb_mb = round((act_bytes[0] * 2) / (1024 ** 2), 2)
+    par_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    par_mb = round(par_bytes / (1024 ** 2), 2)
+    return {
+        "input_size_mb": inp_mb,
+        "forward_backward_pass_size_mb": fb_mb,
+        "params_size_mb": par_mb,
+        "estimated_total_size_mb": round(inp_mb + fb_mb + par_mb, 2),
+    }
+
+
+def statistik_resource() -> dict:
+    """
+    Mengukur penggunaan RAM proses saat ini (MB) dan utilisasi CPU (%) tanpa wajib bergantung pada psutil.
+    """
+    ram_mb = None
+    cpu_pct = None
+    try:
+        import psutil
+        proc = psutil.Process(os.getpid())
+        ram_mb = round(proc.memory_info().rss / (1024 ** 2), 2)
+        cpu_pct = round(psutil.cpu_percent(interval=None), 2)
+        return {"ram_process_mb": ram_mb, "cpu_util_pct": cpu_pct}
+    except Exception:
+        pass
+
+    # Fallback Linux (/proc/self/status & os.getloadavg)
+    try:
+        status_path = Path("/proc/self/status")
+        if status_path.exists():
+            for line in status_path.read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    ram_mb = round(kb / 1024.0, 2)
+                    break
+        if hasattr(os, "getloadavg"):
+            ncpu = max(os.cpu_count() or 1, 1)
+            cpu_pct = round(min(100.0, (os.getloadavg()[0] / ncpu) * 100.0), 2)
+    except Exception:
+        pass
+    return {"ram_process_mb": ram_mb, "cpu_util_pct": cpu_pct}
+
+
+def benchmark_inferensi_single(model: nn.Module, device: torch.device, amp_dtype,
+                               img_size: int = 224, warmup: int = 10, runs: int = 50) -> dict:
+    """Mengukur Average Image Latency (ms) dan FPS murni pada batch_size=1."""
+    was_training = model.training
+    model.eval()
+    x = torch.randn(1, 3, img_size, img_size, device=device)
+    use_amp = device.type == "cuda"
+    with torch.no_grad():
+        for _ in range(warmup):
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                _ = model(x)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(runs):
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                _ = model(x)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        dt = time.perf_counter() - t0
+    if was_training:
+        model.train()
+    lat_ms = (dt / max(runs, 1)) * 1000.0
+    fps = runs / dt if dt > 0 else 0.0
+    return {
+        "single_image_latency_ms": round(lat_ms, 3),
+        "single_image_fps": round(fps, 2),
+    }
 
 
 def plot_parameter_breakdown(rincian: dict, judul: str, path: Path):
