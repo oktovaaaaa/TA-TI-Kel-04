@@ -404,6 +404,14 @@ def main():
         if val_img_lat is None and val_tput > 0:
             val_img_lat = round(1000.0 / val_tput, 3)
 
+        rinc = d.get("parameter_rincian", cfg.get("parameter_rincian", {}))
+        cn = rinc.get("convnext", {})
+        cn_st = cn.get("per_stage", {})
+        vt = rinc.get("vit", {})
+        sa = rinc.get("s_adapter", {})
+        fu = rinc.get("fusi", {})
+        cl = rinc.get("classifier", {})
+
         tot_p = par.get("total_parameters")
         row = {
             "folder": folder.name,
@@ -420,6 +428,16 @@ def main():
             "frozen_params": par.get("frozen_parameters"),
             "non_trainable_params": par.get("non_trainable_parameters", par.get("frozen_parameters")),
             "trainable_pct": par.get("trainable_percentage"),
+            "convnext_frozen": cn.get("frozen"),
+            "convnext_stage4_trainable": cn_st.get("stage_4", {}).get("trainable"),
+            "convnext_token_proj_trainable": cn_st.get("token_proj", {}).get("trainable"),
+            "vit_backbone_frozen": vt.get("frozen"),
+            "vit_backbone_trainable": vt.get("trainable"),
+            "s_adapter_convnext_trainable": sa.get("convnext", {}).get("trainable"),
+            "s_adapter_vit_trainable": sa.get("vit", {}).get("trainable"),
+            "s_adapter_total_trainable": sa.get("trainable"),
+            "fusi_trainable": fu.get("trainable"),
+            "classifier_trainable": cl.get("trainable"),
             "gflops": par.get("gflops", GFLOPS_MODEL.get(model_code)),
             "input_size_mb": mem.get("input_size_mb"),
             "fwd_bwd_size_mb": mem.get("forward_backward_pass_size_mb"),
