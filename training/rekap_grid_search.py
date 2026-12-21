@@ -48,15 +48,33 @@ def hitung_val_thr_metrics(pred_csv: Path, val_thr: float) -> dict:
     fp = int(((pred == 1) & (y == 0)).sum())
     fn = int(((pred == 0) & (y == 1)).sum())
 
-    apcer = fp / (tn + fp) if (tn + fp) > 0 else 0.0
-    bpcer = fn / (tp + fn) if (tp + fn) > 0 else 0.0
+    def _bagi(a, b):
+        return (a / b) if b > 0 else 0.0
+
+    apcer = _bagi(fp, tn + fp)
+    bpcer = _bagi(fn, tp + fn)
+    prec_live = _bagi(tp, tp + fp)
+    rec_live = _bagi(tp, tp + fn)
+    f1_live = _bagi(2 * prec_live * rec_live, prec_live + rec_live)
+    prec_spoof = _bagi(tn, tn + fn)
+    rec_spoof = _bagi(tn, tn + fp)
+    f1_spoof = _bagi(2 * prec_spoof * rec_spoof, prec_spoof + rec_spoof)
     kal = hitung_kalibrasi(y, s)
     return {
         "test_tp_valthr": tp,
         "test_tn_valthr": tn,
         "test_fp_valthr": fp,
         "test_fn_valthr": fn,
-        "test_acc_valthr": round((tp + tn) / len(y) * 100, 2) if len(y) else 0.0,
+        "test_acc_valthr": round(_bagi(tp + tn, len(y)) * 100, 2),
+        "test_precision_live_valthr": round(prec_live * 100, 2),
+        "test_recall_live_valthr": round(rec_live * 100, 2),
+        "test_f1_live_valthr": round(f1_live * 100, 2),
+        "test_precision_spoof_valthr": round(prec_spoof * 100, 2),
+        "test_recall_spoof_valthr": round(rec_spoof * 100, 2),
+        "test_f1_spoof_valthr": round(f1_spoof * 100, 2),
+        "test_precision_macro_valthr": round((prec_live + prec_spoof) / 2 * 100, 2),
+        "test_recall_macro_valthr": round((rec_live + rec_spoof) / 2 * 100, 2),
+        "test_f1_macro_valthr": round((f1_live + f1_spoof) / 2 * 100, 2),
         "test_apcer_valthr": round(apcer * 100, 2),
         "test_bpcer_valthr": round(bpcer * 100, 2),
         "test_hter_valthr": round((apcer + bpcer) / 2 * 100, 2),
@@ -448,6 +466,15 @@ def main():
             "ram_process_mb": res.get("ram_process_mb"),
             "cpu_util_pct": res.get("cpu_util_pct"),
             "val_acc": round(va.get("accuracy", 0.0) * 100, 2),
+            "val_precision_live": round(va.get("precision_live", 0.0) * 100, 2),
+            "val_recall_live": round(va.get("recall_live", 0.0) * 100, 2),
+            "val_f1_live": round(va.get("f1_live", 0.0) * 100, 2),
+            "val_precision_spoof": round(va.get("precision_spoof", 0.0) * 100, 2),
+            "val_recall_spoof": round(va.get("recall_spoof", 0.0) * 100, 2),
+            "val_f1_spoof": round(va.get("f1_spoof", 0.0) * 100, 2),
+            "val_precision_macro": round(va.get("precision_macro", 0.0) * 100, 2),
+            "val_recall_macro": round(va.get("recall_macro", 0.0) * 100, 2),
+            "val_f1_macro": round(va.get("f1_macro", 0.0) * 100, 2),
             "val_auc": round(va.get("auc", 0.0) * 100, 2),
             "val_eer": round(va.get("eer", 0.0) * 100, 2),
             "val_apcer": round(va.get("apcer", 0.0) * 100, 2),
@@ -461,6 +488,15 @@ def main():
             "test_auc": round(te.get("auc", 0.0) * 100, 2),
             "test_eer": round(te.get("eer", 0.0) * 100, 2),
             "test_acc_05": round(te.get("accuracy", 0.0) * 100, 2),
+            "test_precision_live_05": round(te.get("precision_live", 0.0) * 100, 2),
+            "test_recall_live_05": round(te.get("recall_live", 0.0) * 100, 2),
+            "test_f1_live_05": round(te.get("f1_live", 0.0) * 100, 2),
+            "test_precision_spoof_05": round(te.get("precision_spoof", 0.0) * 100, 2),
+            "test_recall_spoof_05": round(te.get("recall_spoof", 0.0) * 100, 2),
+            "test_f1_spoof_05": round(te.get("f1_spoof", 0.0) * 100, 2),
+            "test_precision_macro_05": round(te.get("precision_macro", 0.0) * 100, 2),
+            "test_recall_macro_05": round(te.get("recall_macro", 0.0) * 100, 2),
+            "test_f1_macro_05": round(te.get("f1_macro", 0.0) * 100, 2),
             "test_hter_05": round(te.get("hter", 0.0) * 100, 2),
             "test_ece": round(te["ece"], 6) if "ece" in te and te["ece"] is not None else None,
             "test_brier": round(te["brier_score"], 6) if "brier_score" in te and te["brier_score"] is not None else None,
