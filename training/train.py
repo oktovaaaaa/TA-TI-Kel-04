@@ -79,6 +79,12 @@ class Tee:
         self.stdout.flush()
         self.file.flush()
 
+    def close(self):
+        try:
+            self.file.close()
+        except Exception:
+            pass
+
 
 def set_seed(seed):
     random.seed(seed)
@@ -195,7 +201,7 @@ def bulatkan(m):
     return {k: (round(v, 6) if isinstance(v, float) else v) for k, v in m.items()}
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description="Training split resmi CelebA-Spoof")
     p.add_argument("--model", choices=list(KONFIG_MODEL.keys()), required=True)
     p.add_argument("--mode", choices=["freeze", "fullft"], default="freeze",
@@ -218,14 +224,24 @@ def main():
     p.add_argument("--max_per_split", type=int, default=0, help="Uji cepat: batasi jumlah citra per bagian")
     p.add_argument("--resume", action="store_true", help="Lanjutkan dari last_checkpoint.pth")
     p.add_argument("--require_gpu", action="store_true", help="Hentikan paksa jika CUDA GPU tidak tersedia")
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     nama_run = f"{args.model}_{args.mode}"
     if args.split_csv is None:
         args.split_csv = str(HERE / f"split_{args.split}" / "split.csv")
     out_dir = Path(args.out_dir) if args.out_dir else HERE / "hasil" / f"split_{args.split}" / nama_run
     out_dir.mkdir(parents=True, exist_ok=True)
-    sys.stdout = Tee(out_dir / "log_training.txt")
+    orig_stdout = sys.stdout
+    tee = Tee(out_dir / "log_training.txt")
+    sys.stdout = tee
+    try:
+        _run_training(args, nama_run, out_dir)
+    finally:
+        sys.stdout = orig_stdout
+        tee.close()
+
+
+def _run_training(args, nama_run, out_dir):
 
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
